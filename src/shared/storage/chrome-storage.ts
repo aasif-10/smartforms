@@ -14,6 +14,7 @@ import type {
   SavedValue,
   SemanticField,
   FieldOverride,
+  CustomFieldDefinition,
   ExtensionSettings,
   ExportData,
   Profile,
@@ -33,6 +34,7 @@ import {
   isEncryptedPayload,
   toBase64,
 } from './crypto-vault';
+import { isSensitiveText } from '../constants/sensitive';
 import { generateId } from '../utils/id';
 import { normalizeExcludedDomains } from '../utils/excluded-domains';
 import { logger } from '../utils/logger';
@@ -40,6 +42,7 @@ import { logger } from '../utils/logger';
 export const KEYS = {
   VALUES: 'sf_values',
   MAPPINGS: 'sf_mappings',
+  CUSTOM_FIELDS: 'sf_custom_fields',
   SETTINGS: 'sf_settings',
   PROFILES: 'sf_profiles',
   VAULT_META: 'sf_vault_meta',
@@ -569,6 +572,66 @@ class ChromeStorageService implements StorageService {
     const filtered = all.filter((m) => m.id !== id);
     await this.set(KEYS.MAPPINGS, filtered);
     logger.info('Deleted custom mapping');
+  }
+
+  // ─── Custom Fields ───────────────────────────────────────────────
+
+  async getCustomFields(): Promise<CustomFieldDefinition[]> {
+    return this.get<CustomFieldDefinition[]>(KEYS.CUSTOM_FIELDS, []);
+  }
+
+  async saveCustomField(field: CustomFieldDefinition): Promise<CustomFieldDefinition> {
+    const label = field.label.trim();
+    if (!label) {
+      throw new Error('Custom field label is required.');
+    }
+
+    const rawKey = (field.key || label)
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '');
+    const key = rawKey.startsWith('custom_') ? rawKey : `custom_${rawKey}`;
+
+    const aliases = Array.from(
+      new Set(
+        (field.aliases ?? [])
+          .map((a) => a.trim().toLowerCase())
+          .filter(Boolean),
+      ),
+    );
+
+    const textsToCheck = [label, key.replace(/_/g, ' '), ...aliases];
+    if (textsToCheck.some((text) => isSensitiveText(text))) {
+      throw new Error('Custom fields cannot use sensitive names or aliases (e.g. password, OTP, CVV).');
+    }
+
+    const fields = await this.getCustomFields();
+    const entry: CustomFieldDefinition = {
+      key,
+      label,
+      aliases,
+      category: field.category ?? 'other',
+      createdAt: field.createdAt || Date.now(),
+    };
+
+    const existingIdx = fields.findIndex((f) => f.key === key);
+    if (existingIdx >= 0) {
+      fields[existingIdx] = entry;
+    } else {
+      fields.push(entry);
+    }
+
+    await this.set(KEYS.CUSTOM_FIELDS, fields);
+    logger.info(`Saved custom field: ${key}`);
+    return entry;
+  }
+
+  async deleteCustomField(key: string): Promise<void> {
+    const fields = await this.getCustomFields();
+    const filtered = fields.filter((f) => f.key !== key);
+    await this.set(KEYS.CUSTOM_FIELDS, filtered);
+    logger.info(`Deleted custom field: ${key}`);
   }
 
   // ─── Settings ────────────────────────────────────────────────────

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { DEFAULT_PROFILE_ID } from '../shared/types';
 import { CustomMappings } from './CustomMappings';
+import { CustomFieldsManager } from './CustomFieldsManager';
 import { ProfilesManager } from './ProfilesManager';
 import { SecurityVault } from './SecurityVault';
 import { useSettings } from '../popup/hooks/useSettings';
@@ -14,7 +15,7 @@ import { AddValueForm } from '../popup/components/AddValueForm';
 import { SearchBar } from '../popup/components/SearchBar';
 import { VaultLockScreen } from '../popup/components/VaultLockScreen';
 
-type Section = 'saved' | 'add' | 'settings' | 'data' | 'mappings' | 'profiles' | 'security';
+type Section = 'saved' | 'add' | 'settings' | 'data' | 'mappings' | 'customFields' | 'profiles' | 'security';
 
 export const App: React.FC = () => {
   const [section, setSection] = useState<Section>('settings');
@@ -112,6 +113,12 @@ export const App: React.FC = () => {
             onClick={() => setSection('mappings')}
           >
             Custom Mappings
+          </button>
+          <button
+            className={`sf-sidebar-item ${section === 'customFields' ? 'active' : ''}`}
+            onClick={() => setSection('customFields')}
+          >
+            Custom Fields
           </button>
           <button
             className={`sf-sidebar-item ${section === 'profiles' ? 'active' : ''}`}
@@ -217,6 +224,7 @@ export const App: React.FC = () => {
             </div>
           )}
           {section === 'mappings' && <CustomMappings />}
+          {section === 'customFields' && <CustomFieldsManager />}
           {section === 'profiles' && (
             <ProfilesManager
               profiles={profilesState.profiles}

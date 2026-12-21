@@ -17,6 +17,7 @@ import type {
   SavedValue,
   SemanticField,
   FieldOverride,
+  CustomFieldDefinition,
   ExtensionSettings,
   ExportData,
   Profile,
@@ -156,6 +157,27 @@ async function dispatchMessage(message: ExtensionMessage): Promise<ExtensionResp
       const id = payload?.id as string;
       if (!id) return { success: false, error: 'Missing id parameter' };
       await chromeStorage.deleteCustomMapping(id);
+      return { success: true };
+    }
+
+    // ─── Custom Fields ────────────────────────────────────────────
+
+    case 'GET_CUSTOM_FIELDS': {
+      const customFields = await chromeStorage.getCustomFields();
+      return { success: true, data: customFields };
+    }
+
+    case 'SAVE_CUSTOM_FIELD': {
+      const field = payload?.field as CustomFieldDefinition | undefined;
+      if (!field) return { success: false, error: 'Missing field parameter' };
+      const saved = await chromeStorage.saveCustomField(field);
+      return { success: true, data: saved };
+    }
+
+    case 'DELETE_CUSTOM_FIELD': {
+      const key = payload?.key as string | undefined;
+      if (!key) return { success: false, error: 'Missing key parameter' };
+      await chromeStorage.deleteCustomField(key);
       return { success: true };
     }
 

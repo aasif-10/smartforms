@@ -14,9 +14,11 @@
  */
 
 import type {
+  CustomFieldDefinition,
   FieldClassification,
   FieldMetadata,
   FieldOverride,
+  FieldTaxonomyEntry,
   SemanticField,
 } from '../types';
 import { FIELD_TAXONOMY } from '../constants/taxonomy';
@@ -64,9 +66,24 @@ export function classifyField(
   metadata: FieldMetadata,
   customMappings: FieldOverride[] = [],
   hostname?: string,
-  siblingLabels: string[] = []
+  siblingLabels: string[] = [],
+  customFields: CustomFieldDefinition[] = []
 ): FieldClassification[] {
   const results: FieldClassification[] = [];
+
+  const activeTaxonomy: FieldTaxonomyEntry[] =
+    customFields.length === 0
+      ? FIELD_TAXONOMY
+      : [
+          ...FIELD_TAXONOMY,
+          ...customFields.map((cf) => ({
+            key: cf.key as SemanticField,
+            label: cf.label,
+            aliases: cf.aliases,
+            category: cf.category,
+            sensitive: false,
+          })),
+        ];
 
   // Skip sensitive fields entirely
   if (isSensitiveText(metadata.combinedText)) {
@@ -122,7 +139,7 @@ export function classifyField(
   for (const { text, weight } of textsToMatch) {
     const norm = normalize(text);
 
-    for (const entry of FIELD_TAXONOMY) {
+    for (const entry of activeTaxonomy) {
       if (entry.sensitive) continue;
 
       // Match against label (exact)
@@ -143,7 +160,7 @@ export function classifyField(
   for (const { text, weight } of textsToMatch) {
     const norm = normalize(text);
 
-    for (const entry of FIELD_TAXONOMY) {
+    for (const entry of activeTaxonomy) {
       if (entry.sensitive) continue;
 
       for (const alias of entry.aliases) {
@@ -172,7 +189,7 @@ export function classifyField(
 
   if (metadata.autocomplete) {
     const autoVal = metadata.autocomplete.toLowerCase().trim();
-    for (const entry of FIELD_TAXONOMY) {
+    for (const entry of activeTaxonomy) {
       if (entry.autocompleteValues) {
         for (const av of entry.autocompleteValues) {
           if (autoVal === av || autoVal.includes(av)) {
@@ -188,7 +205,7 @@ export function classifyField(
   for (const { text, weight } of textsToMatch) {
     if (text.length < 2) continue;
 
-    for (const entry of FIELD_TAXONOMY) {
+    for (const entry of activeTaxonomy) {
       if (entry.sensitive) continue;
 
       // Check if text tokens contain all tokens from label
@@ -214,7 +231,7 @@ export function classifyField(
     if (text.length < 3) continue;
     const normText = normalize(text);
 
-    for (const entry of FIELD_TAXONOMY) {
+    for (const entry of activeTaxonomy) {
       if (entry.sensitive) continue;
 
       // Fuzzy against label

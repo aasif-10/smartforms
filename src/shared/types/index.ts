@@ -62,6 +62,15 @@ export interface FieldTaxonomyEntry {
   autocompleteValues?: string[];
 }
 
+/** A user-defined custom taxonomy field stored locally in chrome.storage.local. */
+export interface CustomFieldDefinition {
+  key: string;
+  label: string;
+  aliases: string[];
+  category: FieldCategory;
+  createdAt: number;
+}
+
 // ─── Profiles ──────────────────────────────────────────────────────────
 
 export const DEFAULT_PROFILE_ID = 'default';
@@ -222,6 +231,9 @@ export type MessageType =
   | 'GET_CUSTOM_MAPPINGS'
   | 'SAVE_CUSTOM_MAPPING'
   | 'DELETE_CUSTOM_MAPPING'
+  | 'GET_CUSTOM_FIELDS'
+  | 'SAVE_CUSTOM_FIELD'
+  | 'DELETE_CUSTOM_FIELD'
   | 'EXPORT_DATA'
   | 'IMPORT_DATA'
   | 'CLEAR_ALL_DATA'

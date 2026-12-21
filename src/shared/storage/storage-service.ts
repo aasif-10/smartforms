@@ -10,6 +10,7 @@ import type {
   SavedValue,
   SemanticField,
   FieldOverride,
+  CustomFieldDefinition,
   ExtensionSettings,
   ExportData,
   Profile,
@@ -48,6 +49,11 @@ export interface StorageService {
   getCustomMappings(): Promise<FieldOverride[]>;
   saveCustomMapping(mapping: FieldOverride): Promise<void>;
   deleteCustomMapping(id: string): Promise<void>;
+
+  // ─── Custom Fields ───────────────────────────────────────────────
+  getCustomFields(): Promise<CustomFieldDefinition[]>;
+  saveCustomField(field: CustomFieldDefinition): Promise<CustomFieldDefinition>;
+  deleteCustomField(key: string): Promise<void>;
 
   // ─── Settings ────────────────────────────────────────────────────
   getSettings(): Promise<ExtensionSettings>;
