@@ -306,6 +306,7 @@ export const App: React.FC = () => {
               onExport={storage.exportData}
               onImport={handleImport}
               onClearAll={handleClearAll}
+              vaultLockEnabled={vault.status.lockEnabled}
             />
           </>
         )}

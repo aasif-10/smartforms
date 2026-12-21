@@ -202,6 +202,22 @@ export interface ExportData {
 }
 
 export const EXPORT_VERSION = 1;
+export const ENCRYPTED_EXPORT_VERSION = 2;
+
+export interface EncryptedExportData {
+  version: number;
+  exportedAt: number;
+  encrypted: true;
+  payload: {
+    v: 1;
+    alg: 'AES-GCM';
+    kdf: 'PBKDF2';
+    iterations: number;
+    salt: string;
+    iv: string;
+    ciphertext: string;
+  };
+}
 
 // ─── Messaging ─────────────────────────────────────────────────────────
 
