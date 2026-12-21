@@ -23,16 +23,92 @@ import type {
 } from '../shared/types';
 import { logger } from '../shared/utils/logger';
 
+// ─── Frame Registry for Multi-Frame Autofill ─────────────────────────
+
+const tabFrames = new Map<number, Set<number>>();
+
+/** Record an active frame ID for a browser tab. */
+export function registerTabFrame(tabId: number, frameId: number): void {
+  let frames = tabFrames.get(tabId);
+  if (!frames) {
+    frames = new Set<number>();
+    tabFrames.set(tabId, frames);
+  }
+  frames.add(frameId);
+}
+
+/** Remove an active frame ID when a frame unloads. */
+export function unregisterTabFrame(tabId: number, frameId: number): void {
+  const frames = tabFrames.get(tabId);
+  if (!frames) return;
+  frames.delete(frameId);
+  if (frames.size === 0) {
+    tabFrames.delete(tabId);
+  }
+}
+
+/** Remove all tracked frames when a tab closes. */
+export function clearTabFrames(tabId: number): void {
+  tabFrames.delete(tabId);
+}
+
+/** Return sorted unique frame IDs for a tab, always including top frame 0. */
+export function getTabFrameIds(tabId: number): number[] {
+  const frames = new Set<number>([0]);
+  for (const id of tabFrames.get(tabId) ?? []) {
+    frames.add(id);
+  }
+  return Array.from(frames).sort((a, b) => a - b);
+}
+
+/**
+ * Fan out FILL_FORM across all known frames in `tabId` and aggregate filled counts.
+ */
+export async function fillTabFrames(tabId: number): Promise<ExtensionResponse<{ count: number }>> {
+  const frameIds = getTabFrameIds(tabId);
+  const results = await Promise.allSettled(
+    frameIds.map((frameId) =>
+      chrome.tabs.sendMessage(tabId, { type: 'FILL_FORM' }, { frameId }) as Promise<
+        ExtensionResponse<{ count?: number }> | undefined
+      >,
+    ),
+  );
+
+  let totalCount = 0;
+  let anySuccess = false;
+  let firstError: string | undefined;
+
+  for (const res of results) {
+    if (res.status === 'fulfilled' && res.value) {
+      if (res.value.success) {
+        anySuccess = true;
+        totalCount += res.value.data?.count ?? 0;
+      } else if (!firstError && res.value.error) {
+        firstError = res.value.error;
+      }
+    }
+  }
+
+  if (anySuccess) {
+    return { success: true, data: { count: totalCount } };
+  }
+
+  return {
+    success: false,
+    error: firstError ?? 'Cannot access this page. Try refreshing it first.',
+  };
+}
+
 // ─── Message Router ──────────────────────────────────────────────────
 
-chrome.runtime.onMessage.addListener(
+chrome.runtime?.onMessage?.addListener?.(
   (
     message: ExtensionMessage,
-    _sender: chrome.runtime.MessageSender,
+    sender: chrome.runtime.MessageSender,
     sendResponse: (response: ExtensionResponse) => void
   ): boolean => {
     // Handle the message asynchronously
-    handleMessage(message)
+    handleMessage(message, sender)
       .then(sendResponse)
       .catch((err) => {
         logger.error(`Message handler error for ${message.type}`, err);
@@ -47,9 +123,12 @@ chrome.runtime.onMessage.addListener(
   }
 );
 
-export async function handleMessage(message: ExtensionMessage): Promise<ExtensionResponse> {
+export async function handleMessage(
+  message: ExtensionMessage,
+  sender?: chrome.runtime.MessageSender,
+): Promise<ExtensionResponse> {
   try {
-    return await dispatchMessage(message);
+    return await dispatchMessage(message, sender);
   } catch (err) {
     logger.error(`Message handler error for ${message.type}`, err);
     return {
@@ -59,7 +138,10 @@ export async function handleMessage(message: ExtensionMessage): Promise<Extensio
   }
 }
 
-async function dispatchMessage(message: ExtensionMessage): Promise<ExtensionResponse> {
+async function dispatchMessage(
+  message: ExtensionMessage,
+  sender?: chrome.runtime.MessageSender,
+): Promise<ExtensionResponse> {
   const payload = message.payload as Record<string, unknown> | undefined;
 
   switch (message.type) {
@@ -187,6 +269,34 @@ async function dispatchMessage(message: ExtensionMessage): Promise<ExtensionResp
       return { success: true, data: result };
     }
 
+    // ─── Multi-Frame Autofill ─────────────────────────────────────
+
+    case 'REGISTER_FRAME': {
+      const tabId = sender?.tab?.id;
+      const frameId = sender?.frameId ?? 0;
+      if (typeof tabId === 'number') {
+        registerTabFrame(tabId, frameId);
+      }
+      return { success: true };
+    }
+
+    case 'UNREGISTER_FRAME': {
+      const tabId = sender?.tab?.id;
+      const frameId = sender?.frameId ?? 0;
+      if (typeof tabId === 'number') {
+        unregisterTabFrame(tabId, frameId);
+      }
+      return { success: true };
+    }
+
+    case 'FILL_ACTIVE_TAB_FORM': {
+      const tabId = payload?.tabId as number | undefined;
+      if (typeof tabId !== 'number') {
+        return { success: false, error: 'Missing tabId parameter' };
+      }
+      return fillTabFrames(tabId);
+    }
+
     // ─── Vault Security ──────────────────────────────────────────────
 
     case 'GET_VAULT_STATUS': {
@@ -241,6 +351,10 @@ async function dispatchMessage(message: ExtensionMessage): Promise<ExtensionResp
       return { success: false, error: `Unknown message type: ${message.type}` };
   }
 }
+
+chrome.tabs?.onRemoved?.addListener?.((tabId) => {
+  clearTabFrames(tabId);
+});
 
 // ─── Extension Install/Update ─────────────────────────────────────────
 
