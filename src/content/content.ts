@@ -9,7 +9,12 @@ import { detectFields } from './field-detector';
 import { startObserving, stopObserving } from './observer';
 import { shouldRunOnPage } from './page-heuristic';
 import { cleanupField, processFieldForAutofill, fillEntireForm } from './autofill';
-import { attachSavePrompt, detachSavePrompt } from './save-prompt';
+import {
+  attachFormSubmitCapture,
+  attachSavePrompt,
+  detachFormSubmitCapture,
+  detachSavePrompt,
+} from './save-prompt';
 import { destroyShadowContainer } from './ui/shadow-container';
 
 const hostname = window.location.hostname;
@@ -66,6 +71,7 @@ function processFields(added: HTMLElement[]): void {
 
 function cleanup(): void {
   stopObserving();
+  detachFormSubmitCapture();
   for (const [field, controller] of fields) detachField(field, controller);
   destroyShadowContainer();
 }
@@ -85,6 +91,9 @@ function refreshFields(): void {
     return;
   }
 
+  if (settings.askBeforeSaving) {
+    attachFormSubmitCapture(customMappings, hostname, settings.activeProfileId);
+  }
   startObserving(processFields);
   processFields(detectFields());
 }
