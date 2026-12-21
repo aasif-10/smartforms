@@ -233,7 +233,8 @@ export type MessageType =
   | 'LOCK_VAULT'
   | 'CLASSIFY_FIELD'
   | 'GET_SUGGESTIONS'
-  | 'FILL_FORM';
+  | 'FILL_FORM'
+  | 'UNDO_LAST_FILL';
 
 export interface ExtensionMessage {
   type: MessageType;
