@@ -20,8 +20,9 @@ import type {
   FieldOverride,
   SemanticField,
 } from '../shared/types';
-import { extractFieldMetadata, getSiblingFieldLabels } from './field-detector';
+import { detectFields, extractFieldMetadata, getSiblingFieldLabels } from './field-detector';
 import { classifyField } from '../shared/classifier/field-classifier';
+import { FIELD_TAXONOMY } from '../shared/constants/taxonomy';
 import { isSensitiveElement, isSensitiveText } from '../shared/constants/sensitive';
 import {
   getControlValue,
@@ -32,6 +33,8 @@ import {
 } from './control-utils';
 import { showSaveDialog, hideSaveDialog } from './ui/save-dialog';
 import type { SaveDialogResult } from './ui/save-dialog';
+import { showBatchSaveDialog, hideBatchSaveDialog } from './ui/batch-save-dialog';
+import type { BatchSaveItem } from './ui/batch-save-dialog';
 import { generateId } from '../shared/utils/id';
 import { logger } from '../shared/utils/logger';
 
@@ -43,6 +46,122 @@ const promptedValues = new Set<string>();
 
 /** Debounce timers per field. */
 const promptTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
+
+/** Active form-submit capture cleanup handler. */
+let submitCaptureCleanup: (() => void) | null = null;
+
+/**
+ * Collect newly entered, unsaved, non-sensitive values from a submitted form.
+ */
+export async function collectUnsavedFormItems(
+  form: HTMLFormElement,
+  customMappings: FieldOverride[],
+  hostname: string,
+  activeProfileId = DEFAULT_PROFILE_ID,
+): Promise<BatchSaveItem[]> {
+  const controls = detectFields().filter((el) => form.contains(el));
+  const seen = new Set<string>();
+  const items: BatchSaveItem[] = [];
+
+  for (const element of controls) {
+    if (!element.isConnected || isSensitiveElement(element)) continue;
+
+    const value = getControlValue(element).trim();
+    if (!value) continue;
+
+    const metadata = extractFieldMetadata(element);
+    if (isSensitiveText(metadata.combinedText)) continue;
+
+    const classifications = classifyField(
+      metadata,
+      customMappings,
+      hostname,
+      getSiblingFieldLabels(element),
+    );
+    const bestMatch = classifications[0];
+    if (!bestMatch) continue;
+
+    const dedupeKey = `${bestMatch.field}:${value}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+
+    try {
+      const response = await sendMessage<SavedValue[] | SavedValue | null>({
+        type: 'GET_VALUES_FOR_FIELD',
+        payload: {
+          field: bestMatch.field,
+          profileId: activeProfileId,
+          includeFallback: false,
+        },
+      });
+      if (!response.success && response.error?.toLowerCase().includes('locked')) {
+        return [];
+      }
+      if (response.success && response.data) {
+        const existing = Array.isArray(response.data) ? response.data : [response.data];
+        if (existing.some((v) => v.value === value)) {
+          continue;
+        }
+      }
+    } catch {
+      // Keep item queued if check fails
+    }
+
+    const entry = FIELD_TAXONOMY.find((e) => e.key === bestMatch.field);
+    items.push({
+      id: generateId(),
+      field: bestMatch.field,
+      value,
+      label: entry?.label ?? bestMatch.field,
+    });
+  }
+
+  return items;
+}
+
+/**
+ * Attach a capture-phase `submit` listener on `document` that queues unsaved
+ * non-sensitive form values into a batch review bar.
+ */
+export function attachFormSubmitCapture(
+  customMappings: FieldOverride[],
+  hostname: string,
+  activeProfileId = DEFAULT_PROFILE_ID,
+): void {
+  detachFormSubmitCapture();
+
+  let active = true;
+  const handleSubmit = (event: Event) => {
+    const form = event.target;
+    if (!(form instanceof HTMLFormElement) || !active) return;
+
+    void collectUnsavedFormItems(form, customMappings, hostname, activeProfileId).then((items) => {
+      if (!active || items.length === 0) return;
+      showBatchSaveDialog(items, async (selected) => {
+        for (const entry of selected) {
+          await saveNewValue(entry.field, entry.value, hostname, activeProfileId);
+        }
+      });
+    });
+  };
+
+  document.addEventListener('submit', handleSubmit, true);
+  submitCaptureCleanup = () => {
+    active = false;
+    document.removeEventListener('submit', handleSubmit, true);
+    hideBatchSaveDialog();
+  };
+}
+
+/**
+ * Detach the active form-submit capture listener and close any review bar.
+ */
+export function detachFormSubmitCapture(): void {
+  if (submitCaptureCleanup) {
+    submitCaptureCleanup();
+    submitCaptureCleanup = null;
+  }
+}
 
 /**
  * Attach save-prompt behavior to a field.
