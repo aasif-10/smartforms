@@ -1,5 +1,10 @@
 import React, { useRef, useState } from 'react';
-import type { ExportData } from '../../shared/types';
+import type { EncryptedExportData, ExportData } from '../../shared/types';
+import {
+  decryptExportData,
+  encryptExportData,
+  isEncryptedExportData,
+} from '../../shared/storage/crypto-vault';
 import { ConfirmDialog } from './ConfirmDialog';
 import { ExportIcon, ImportIcon, TrashIcon } from './Icons';
 
@@ -7,31 +12,62 @@ interface ImportExportProps {
   onExport: () => Promise<ExportData | null>;
   onImport: (data: ExportData, strategy: 'merge' | 'replace') => Promise<{ imported: number; skipped: number } | null>;
   onClearAll: () => Promise<boolean>;
+  vaultLockEnabled?: boolean;
 }
 
 type ImportStrategy = 'merge' | 'replace';
 
-export const ImportExport: React.FC<ImportExportProps> = ({ onExport, onImport, onClearAll }) => {
+export const ImportExport: React.FC<ImportExportProps> = ({
+  onExport,
+  onImport,
+  onClearAll,
+  vaultLockEnabled = false,
+}) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [statusType, setStatusType] = useState<'success' | 'error'>('success');
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [strategy, setStrategy] = useState<ImportStrategy>('merge');
   const [pendingReplace, setPendingReplace] = useState<ExportData | null>(null);
+  const [encryptExport, setEncryptExport] = useState(false);
+  const [exportPassphrase, setExportPassphrase] = useState('');
+  const [pendingEncrypted, setPendingEncrypted] = useState<EncryptedExportData | null>(null);
+  const [importPassphrase, setImportPassphrase] = useState('');
+  const [isDecrypting, setIsDecrypting] = useState(false);
 
   const handleExport = async () => {
     setStatus(null);
+    if (encryptExport && exportPassphrase.length < 4) {
+      setStatus('Please enter a passphrase of at least 4 characters for encrypted export.');
+      setStatusType('error');
+      return;
+    }
+
     const data = await onExport();
     if (data) {
-      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `smartform-backup-${new Date().toISOString().split('T')[0]}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
-      setStatus(`Exported ${data.values.length} saved values`);
-      setStatusType('success');
+      try {
+        const output = encryptExport
+          ? await encryptExportData(data, exportPassphrase)
+          : data;
+        const blob = new Blob([JSON.stringify(output, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        const suffix = encryptExport ? '-encrypted' : '';
+        a.download = `smartform-backup${suffix}-${new Date().toISOString().split('T')[0]}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+        setStatus(
+          encryptExport
+            ? `Exported ${data.values.length} saved values (encrypted)`
+            : `Exported ${data.values.length} saved values`,
+        );
+        setStatusType('success');
+        if (encryptExport) setExportPassphrase('');
+      } catch {
+        setStatus('Failed to encrypt backup. Please try again.');
+        setStatusType('error');
+      }
     }
   };
 
@@ -63,7 +99,17 @@ export const ImportExport: React.FC<ImportExportProps> = ({ onExport, onImport, 
 
     try {
       const text = await file.text();
-      const data = JSON.parse(text) as ExportData;
+      const parsed: unknown = JSON.parse(text);
+
+      if (isEncryptedExportData(parsed)) {
+        setPendingEncrypted(parsed);
+        setImportPassphrase('');
+        setStatus('This backup is encrypted. Enter its passphrase to import.');
+        setStatusType('success');
+        return;
+      }
+
+      const data = parsed as ExportData;
 
       // Basic validation
       if (!data || typeof data !== 'object' || !Array.isArray(data.values)) {
@@ -88,6 +134,34 @@ export const ImportExport: React.FC<ImportExportProps> = ({ onExport, onImport, 
         fileInputRef.current.value = '';
       }
     }
+  };
+
+  const handleDecryptAndImport = async () => {
+    if (!pendingEncrypted) return;
+    setIsDecrypting(true);
+    setStatus(null);
+    try {
+      const decrypted = await decryptExportData(pendingEncrypted, importPassphrase);
+      setPendingEncrypted(null);
+      setImportPassphrase('');
+      if (strategy === 'replace') {
+        setPendingReplace(decrypted);
+        return;
+      }
+      await runImport(decrypted, 'merge');
+    } catch {
+      setStatus('Incorrect passphrase or corrupted encrypted backup. No data was changed.');
+      setStatusType('error');
+    } finally {
+      setIsDecrypting(false);
+    }
+  };
+
+  const handleCancelEncryptedImport = () => {
+    setPendingEncrypted(null);
+    setImportPassphrase('');
+    setStatus('Import cancelled. No data was changed.');
+    setStatusType('success');
   };
 
   const handleReplaceConfirmed = async () => {
@@ -118,9 +192,38 @@ export const ImportExport: React.FC<ImportExportProps> = ({ onExport, onImport, 
       <h4 className="sf-settings-section-title">Data Management</h4>
 
       <div className="sf-ie-actions">
+        <div className="sf-ie-encrypt-options">
+          <label className="sf-ie-option">
+            <input
+              type="checkbox"
+              checked={encryptExport}
+              onChange={(e) => setEncryptExport(e.target.checked)}
+              aria-label="Encrypt backup with passphrase"
+            />
+            <span className="sf-ie-option-text">
+              <span className="sf-ie-option-label">Encrypt backup with passphrase</span>
+            </span>
+          </label>
+          {encryptExport && (
+            <input
+              type="password"
+              className="sf-input"
+              placeholder="Backup passphrase (min 4 chars)"
+              value={exportPassphrase}
+              onChange={(e) => setExportPassphrase(e.target.value)}
+              aria-label="Export passphrase"
+            />
+          )}
+          {vaultLockEnabled && !encryptExport && (
+            <p className="sf-ie-option-hint" role="note">
+              Warning: Vault lock is enabled, so an unencrypted export stores saved values in plaintext.
+            </p>
+          )}
+        </div>
+
         <button className="sf-btn sf-btn-secondary sf-btn-block" onClick={handleExport} id="sf-export-btn">
           <ExportIcon size={14} />
-          <span>Export data</span>
+          <span>{encryptExport ? 'Export encrypted data' : 'Export data'}</span>
         </button>
 
         <button className="sf-btn sf-btn-secondary sf-btn-block" onClick={handleImportClick} id="sf-import-btn">
@@ -194,6 +297,38 @@ export const ImportExport: React.FC<ImportExportProps> = ({ onExport, onImport, 
       {status && (
         <div className={`sf-ie-status sf-ie-status-${statusType}`} role="alert">
           {status}
+        </div>
+      )}
+
+      {pendingEncrypted && (
+        <div className="sf-clear-confirm" role="region" aria-label="Encrypted backup passphrase">
+          <p className="sf-clear-warning">Enter the passphrase used to encrypt this backup file.</p>
+          <input
+            type="password"
+            className="sf-input"
+            placeholder="Backup passphrase"
+            value={importPassphrase}
+            onChange={(e) => setImportPassphrase(e.target.value)}
+            aria-label="Import backup passphrase"
+          />
+          <div className="sf-clear-actions">
+            <button
+              type="button"
+              className="sf-btn sf-btn-primary"
+              onClick={() => void handleDecryptAndImport()}
+              disabled={isDecrypting || !importPassphrase}
+            >
+              {isDecrypting ? 'Decrypting...' : 'Decrypt & import'}
+            </button>
+            <button
+              type="button"
+              className="sf-btn sf-btn-secondary"
+              onClick={handleCancelEncryptedImport}
+              disabled={isDecrypting}
+            >
+              Cancel
+            </button>
+          </div>
         </div>
       )}
 
