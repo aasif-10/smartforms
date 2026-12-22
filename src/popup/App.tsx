@@ -11,6 +11,7 @@ import { SettingsPanel } from './components/SettingsPanel';
 import { ImportExport } from './components/ImportExport';
 import { VaultLockScreen } from './components/VaultLockScreen';
 import { FillPreviewPanel } from './components/FillPreviewPanel';
+import { DeduplicateModal } from './components/DeduplicateModal';
 import type {
   ApplyFillResult,
   ApplyFillSelection,
@@ -37,6 +38,7 @@ export const App: React.FC = () => {
   const [isFilling, setIsFilling] = useState(false);
   const [fillMessage, setFillMessage] = useState('');
   const [showFillPreview, setShowFillPreview] = useState(false);
+  const [showDeduplicateModal, setShowDeduplicateModal] = useState(false);
 
   const isVaultLocked = vault.status.lockEnabled && vault.status.isLocked;
 
@@ -315,6 +317,13 @@ export const App: React.FC = () => {
                     {showAllProfiles ? 'Showing: All profiles' : `Showing: ${activeProfileName}`}
                   </button>
                 )}
+                <button
+                  type="button"
+                  className="sf-profile-scope-btn"
+                  onClick={() => setShowDeduplicateModal(true)}
+                >
+                  Find Duplicates
+                </button>
               </div>
             )}
             {storage.loading ? (
@@ -353,6 +362,15 @@ export const App: React.FC = () => {
           />
         )}
 
+        {showDeduplicateModal && (
+          <DeduplicateModal
+            values={visibleValues}
+            profiles={profiles}
+            onMerge={storage.deduplicateValues}
+            onClose={() => setShowDeduplicateModal(false)}
+          />
+        )}
+
         {activeTab === 'add' && (
           <AddValueForm
             onSave={storage.saveValue}
@@ -369,6 +387,7 @@ export const App: React.FC = () => {
               onExport={storage.exportData}
               onImport={handleImport}
               onClearAll={handleClearAll}
+              vaultLockEnabled={vault.status.lockEnabled}
             />
           </>
         )}

@@ -6,6 +6,9 @@
  * and zero network calls.
  */
 
+import type { EncryptedExportData, ExportData } from '../types';
+import { ENCRYPTED_EXPORT_VERSION } from '../types';
+
 export const PBKDF2_ITERATIONS = 120_000;
 const SALT_BYTES = 16;
 const IV_BYTES = 12;
@@ -154,4 +157,51 @@ export async function decryptJson<T>(
   );
 
   return JSON.parse(new TextDecoder().decode(decrypted)) as T;
+}
+
+/**
+ * Type guard for a passphrase-protected backup envelope.
+ */
+export function isEncryptedExportData(value: unknown): value is EncryptedExportData {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const candidate = value as Partial<EncryptedExportData>;
+  return candidate.encrypted === true && isEncryptedPayload(candidate.payload);
+}
+
+/**
+ * Encrypt an ExportData backup object with a user-supplied passphrase.
+ */
+export async function encryptExportData(
+  data: ExportData,
+  passphrase: string,
+): Promise<EncryptedExportData> {
+  if (!passphrase || passphrase.length < 4) {
+    throw new Error('Passphrase must be at least 4 characters long.');
+  }
+  const salt = createSalt();
+  const key = await deriveVaultKey(passphrase, salt, PBKDF2_ITERATIONS);
+  const payload = await encryptJson(data, key, salt, PBKDF2_ITERATIONS);
+  return {
+    version: ENCRYPTED_EXPORT_VERSION,
+    exportedAt: data.exportedAt ?? Date.now(),
+    encrypted: true,
+    payload,
+  };
+}
+
+/**
+ * Decrypt a passphrase-protected ExportData backup envelope.
+ */
+export async function decryptExportData(
+  backup: EncryptedExportData,
+  passphrase: string,
+): Promise<ExportData> {
+  if (!passphrase) {
+    throw new Error('Passphrase is required to decrypt this backup.');
+  }
+  const decrypted = await decryptJson<ExportData>(backup.payload, passphrase);
+  if (!decrypted || typeof decrypted !== 'object' || !Array.isArray(decrypted.values)) {
+    throw new Error('Decrypted backup payload is invalid.');
+  }
+  return decrypted;
 }
