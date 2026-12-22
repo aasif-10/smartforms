@@ -12,6 +12,8 @@ import type {
   ExtensionMessage,
   ExtensionResponse,
   ExportData,
+  DeduplicateMergeSelection,
+  DeduplicateResult,
 } from '../../shared/types';
 import { generateId } from '../../shared/utils/id';
 
@@ -106,6 +108,28 @@ export function useStorage() {
     return false;
   }, [loadValues]);
 
+  const deduplicateValues = useCallback(
+    async (selections: DeduplicateMergeSelection[]): Promise<DeduplicateResult> => {
+      const resp = await sendMessage<DeduplicateResult>({
+        type: 'DEDUPLICATE_VALUES',
+        payload: { selections },
+      });
+      if (resp.success && resp.data) {
+        await loadValues();
+        return resp.data;
+      }
+      const errorMsg = resp.error ?? resp.data?.error ?? 'Failed to deduplicate values';
+      setError(errorMsg);
+      return {
+        success: false,
+        removedCount: 0,
+        preservedCount: 0,
+        error: errorMsg,
+      };
+    },
+    [loadValues],
+  );
+
   const exportData = useCallback(async (): Promise<ExportData | null> => {
     const resp = await sendMessage<ExportData>({ type: 'EXPORT_DATA' });
     if (resp.success && resp.data) {
@@ -149,6 +173,7 @@ export function useStorage() {
     saveValue,
     updateValue,
     deleteValue,
+    deduplicateValues,
     exportData,
     importData,
     clearAll,
