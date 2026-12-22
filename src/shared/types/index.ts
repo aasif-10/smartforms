@@ -201,6 +201,18 @@ export interface ExportData {
   activeProfileId?: string;
 }
 
+export interface DeduplicateMergeSelection {
+  primaryId: string;
+  removeIds: string[];
+}
+
+export interface DeduplicateResult {
+  success: boolean;
+  removedCount: number;
+  preservedCount: number;
+  error?: string;
+}
+
 export const EXPORT_VERSION = 1;
 
 // ─── Messaging ─────────────────────────────────────────────────────────
@@ -212,6 +224,7 @@ export type MessageType =
   | 'SAVE_VALUE'
   | 'UPDATE_VALUE'
   | 'DELETE_VALUE'
+  | 'DEDUPLICATE_VALUES'
   | 'GET_PROFILES'
   | 'SAVE_PROFILE'
   | 'UPDATE_PROFILE'

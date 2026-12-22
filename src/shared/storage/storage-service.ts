@@ -14,6 +14,8 @@ import type {
   ExportData,
   Profile,
   VaultStatus,
+  DeduplicateMergeSelection,
+  DeduplicateResult,
 } from '../types';
 
 export interface StorageService {
@@ -42,6 +44,7 @@ export interface StorageService {
   saveValue(value: SavedValue): Promise<void>;
   updateValue(id: string, updates: Partial<SavedValue>): Promise<void>;
   deleteValue(id: string): Promise<void>;
+  deduplicateValues(selections: DeduplicateMergeSelection[]): Promise<DeduplicateResult>;
   findValueByContent(field: SemanticField, content: string): Promise<SavedValue | null>;
 
   // ─── Custom Mappings ─────────────────────────────────────────────
