@@ -10,6 +10,12 @@ import { AddValueForm } from './components/AddValueForm';
 import { SettingsPanel } from './components/SettingsPanel';
 import { ImportExport } from './components/ImportExport';
 import { VaultLockScreen } from './components/VaultLockScreen';
+import { FillPreviewPanel } from './components/FillPreviewPanel';
+import type {
+  ApplyFillResult,
+  ApplyFillSelection,
+  FillPreviewResult,
+} from '../shared/types';
 import {
   LogoIcon,
   SavedIcon,
@@ -30,6 +36,7 @@ export const App: React.FC = () => {
   const vault = useVault();
   const [isFilling, setIsFilling] = useState(false);
   const [fillMessage, setFillMessage] = useState('');
+  const [showFillPreview, setShowFillPreview] = useState(false);
 
   const isVaultLocked = vault.status.lockEnabled && vault.status.isLocked;
 
@@ -77,6 +84,44 @@ export const App: React.FC = () => {
       setIsFilling(false);
     }
   };
+
+  const handleLoadPreview = React.useCallback(async (): Promise<FillPreviewResult> => {
+    const [tab] = await chrome.tabs.query({
+      active: true,
+      currentWindow: true,
+    });
+    if (!tab?.id) {
+      throw new Error('No active tab found.');
+    }
+    const response = await chrome.tabs.sendMessage(tab.id, {
+      type: 'PREVIEW_FILL',
+    });
+    if (!response?.success || !response.data) {
+      throw new Error(response?.error ?? 'Could not preview this page.');
+    }
+    return response.data as FillPreviewResult;
+  }, []);
+
+  const handleApplyPreview = React.useCallback(
+    async (selections: ApplyFillSelection[]): Promise<ApplyFillResult> => {
+      const [tab] = await chrome.tabs.query({
+        active: true,
+        currentWindow: true,
+      });
+      if (!tab?.id) {
+        throw new Error('No active tab found.');
+      }
+      const response = await chrome.tabs.sendMessage(tab.id, {
+        type: 'FILL_FORM',
+        payload: { selections },
+      });
+      if (!response?.success || !response.data) {
+        throw new Error(response?.error ?? 'Could not apply selected fields.');
+      }
+      return response.data as ApplyFillResult;
+    },
+    [],
+  );
   const handleEdit = async (id: string, updates: Record<string, unknown>) => {
     await storage.updateValue(id, updates);
   };
@@ -223,13 +268,23 @@ export const App: React.FC = () => {
       {/* Content */}
       <main className="sf-popup-content">
         <div className="sf-fill-form">
-          <button
-            className="sf-btn sf-btn-primary sf-btn-block"
-            onClick={handleFillEntireForm}
-            disabled={isFilling || !settings.enabled}
-          >
-            {isFilling ? 'Filling form...' : 'Fill Entire Form'}
-          </button>
+          <div className="sf-fill-actions">
+            <button
+              className="sf-btn sf-btn-primary sf-btn-block"
+              onClick={handleFillEntireForm}
+              disabled={isFilling || !settings.enabled}
+            >
+              {isFilling ? 'Filling form...' : 'Fill Entire Form'}
+            </button>
+            <button
+              type="button"
+              className="sf-btn sf-btn-secondary"
+              onClick={() => setShowFillPreview(true)}
+              disabled={isFilling || !settings.enabled}
+            >
+              Preview
+            </button>
+          </div>
 
           {fillMessage && (
             <p className="sf-fill-form-status" role="status">
@@ -288,6 +343,14 @@ export const App: React.FC = () => {
               />
             )}
           </>
+        )}
+
+        {showFillPreview && (
+          <FillPreviewPanel
+            onLoadPreview={handleLoadPreview}
+            onApplySelected={handleApplyPreview}
+            onClose={() => setShowFillPreview(false)}
+          />
         )}
 
         {activeTab === 'add' && (

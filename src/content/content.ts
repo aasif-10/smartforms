@@ -1,6 +1,12 @@
 /** Keep existing and dynamically added form fields aligned with extension storage. */
 
-import type { ExtensionSettings, FieldOverride, ExtensionMessage, ExtensionResponse } from '../shared/types';
+import type {
+  ExtensionSettings,
+  FieldOverride,
+  ExtensionMessage,
+  ExtensionResponse,
+  ApplyFillSelection,
+} from '../shared/types';
 import { DEFAULT_SETTINGS } from '../shared/types';
 import { KEYS as STORAGE_KEYS } from '../shared/storage/chrome-storage';
 import { isExcludedDomain } from '../shared/utils/excluded-domains';
@@ -8,7 +14,13 @@ import { logger } from '../shared/utils/logger';
 import { detectFields } from './field-detector';
 import { startObserving, stopObserving } from './observer';
 import { shouldRunOnPage } from './page-heuristic';
-import { cleanupField, processFieldForAutofill, fillEntireForm } from './autofill';
+import {
+  cleanupField,
+  processFieldForAutofill,
+  fillEntireForm,
+  generateFillPreview,
+  applySelectedFill,
+} from './autofill';
 import { attachSavePrompt, detachSavePrompt } from './save-prompt';
 import { destroyShadowContainer } from './ui/shadow-container';
 
@@ -123,7 +135,7 @@ chrome.runtime?.onMessage?.addListener?.(
     _sender: chrome.runtime.MessageSender,
     sendResponse: (response: ExtensionResponse) => void,
   ): boolean => {
-    if (message.type !== 'FILL_FORM') return false;
+    if (message.type !== 'FILL_FORM' && message.type !== 'PREVIEW_FILL') return false;
 
     void (async () => {
       try {
@@ -135,6 +147,32 @@ chrome.runtime?.onMessage?.addListener?.(
             success: false,
             error: 'Autofill is disabled on this page.',
           });
+          return;
+        }
+
+        if (message.type === 'PREVIEW_FILL') {
+          const preview = await generateFillPreview(
+            customMappings,
+            hostname,
+            settings.activeProfileId,
+          );
+          sendResponse({ success: true, data: preview });
+          return;
+        }
+
+        const payload = message.payload as { selections?: ApplyFillSelection[] } | undefined;
+        if (payload && 'selections' in payload) {
+          if (!Array.isArray(payload.selections)) {
+            sendResponse({ success: false, error: 'Invalid fill selections payload.' });
+            return;
+          }
+          const result = await applySelectedFill(
+            payload.selections,
+            customMappings,
+            hostname,
+            settings.activeProfileId,
+          );
+          sendResponse({ success: true, data: result });
           return;
         }
 

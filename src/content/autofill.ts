@@ -17,6 +17,10 @@ import type {
   FieldOverride,
   ExtensionMessage,
   ExtensionResponse,
+  FillPreviewField,
+  FillPreviewResult,
+  ApplyFillSelection,
+  ApplyFillResult,
 } from '../shared/types';
 import { detectFields, extractFieldMetadata, getSiblingFieldLabels } from './field-detector';
 import { classifyField } from '../shared/classifier/field-classifier';
@@ -433,6 +437,211 @@ export function cleanupField(element: HTMLElement): void {
     data.cleanup();
     autofillFields.delete(element);
   }
+}
+
+// ─── Interactive Form-Fill Preview & Selective Apply ─────────────────
+
+const SUPPORTED_PREVIEW_INPUT_TYPES = new Set([
+  'text',
+  'email',
+  'tel',
+  'url',
+  'search',
+  'number',
+  'date',
+  'radio',
+]);
+
+/** Registry mapping stable preview element IDs to DOM elements without mutating the DOM. */
+const previewElementRegistry = new Map<string, HTMLElement>();
+
+function isElementUnavailableForFill(element: HTMLElement): boolean {
+  if (!element.isConnected || isSensitiveElement(element)) {
+    return true;
+  }
+  if (element instanceof HTMLInputElement) {
+    if (element.disabled || element.readOnly) return true;
+    if (!SUPPORTED_PREVIEW_INPUT_TYPES.has(element.type.toLowerCase())) return true;
+  } else if (element instanceof HTMLTextAreaElement) {
+    if (element.disabled || element.readOnly) return true;
+  } else if (element instanceof HTMLSelectElement) {
+    if (element.disabled) return true;
+  }
+  return false;
+}
+
+/**
+ * Generate a non-mutating preview of form-fill candidates for the current page.
+ * Never modifies input values, dispatches events, or mutates the DOM.
+ */
+export async function generateFillPreview(
+  customMappings: FieldOverride[],
+  hostname: string,
+  activeProfileId?: string,
+): Promise<FillPreviewResult> {
+  previewElementRegistry.clear();
+  const elements = detectFields();
+  const fields: FillPreviewField[] = [];
+  let excludedCount = 0;
+
+  for (let index = 0; index < elements.length; index++) {
+    const element = elements[index];
+    if (isElementUnavailableForFill(element)) {
+      excludedCount++;
+      continue;
+    }
+
+    const metadata = extractFieldMetadata(element);
+    if (isSensitiveText(metadata.combinedText)) {
+      excludedCount++;
+      continue;
+    }
+
+    const classifications = classifyField(
+      metadata,
+      customMappings,
+      hostname,
+      getSiblingFieldLabels(element),
+    );
+    const bestMatch = classifications[0];
+    if (!bestMatch) {
+      excludedCount++;
+      continue;
+    }
+
+    let savedValues: SavedValue[] = [];
+    try {
+      const response = await sendMessage<SavedValue[]>({
+        type: 'GET_VALUES_FOR_FIELD',
+        payload: {
+          field: bestMatch.field,
+          ...(activeProfileId ? { profileId: activeProfileId, includeFallback: true } : {}),
+        },
+      });
+      if (response.success && response.data) {
+        savedValues = response.data;
+      } else if (response.error?.toLowerCase().includes('vault is locked')) {
+        throw new Error(response.error);
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.toLowerCase().includes('vault is locked')) {
+        throw err;
+      }
+      logger.error('Failed to fetch saved values for preview', err);
+    }
+
+    if (savedValues.length === 0) {
+      excludedCount++;
+      continue;
+    }
+
+    const elementId = `sf-preview-${index}`;
+    previewElementRegistry.set(elementId, element);
+
+    const fieldEntry = FIELD_TAXONOMY.find((e) => e.key === bestMatch.field);
+    const label = metadata.label || metadata.ariaLabel || metadata.placeholder || fieldEntry?.label || bestMatch.field;
+
+    fields.push({
+      elementId,
+      index,
+      label,
+      semanticField: bestMatch.field,
+      confidence: bestMatch.confidence,
+      source: bestMatch.source,
+      selectedValueId: savedValues[0].id,
+      availableValues: savedValues.map((v) => ({
+        id: v.id,
+        value: v.value,
+        ...(v.label ? { label: v.label } : {}),
+      })),
+    });
+  }
+
+  return { fields, excludedCount };
+}
+
+/**
+ * Apply autofill only to explicitly selected preview fields and value IDs.
+ * Revalidates DOM eligibility and authorized saved values before writing.
+ * Never falls back to filling unselected or entire-form fields.
+ */
+export async function applySelectedFill(
+  selections: ApplyFillSelection[],
+  customMappings: FieldOverride[],
+  hostname: string,
+  activeProfileId?: string,
+): Promise<ApplyFillResult> {
+  if (!Array.isArray(selections) || selections.length === 0) {
+    return { count: 0, filledIds: [], skippedIds: [] };
+  }
+
+  const filledIds: string[] = [];
+  const skippedIds: string[] = [];
+
+  for (const selection of selections) {
+    if (!selection || typeof selection.elementId !== 'string' || typeof selection.valueId !== 'string') {
+      continue;
+    }
+
+    const element = previewElementRegistry.get(selection.elementId);
+    if (!element || isElementUnavailableForFill(element)) {
+      skippedIds.push(selection.elementId);
+      continue;
+    }
+
+    const metadata = extractFieldMetadata(element);
+    if (isSensitiveText(metadata.combinedText)) {
+      skippedIds.push(selection.elementId);
+      continue;
+    }
+
+    const classifications = classifyField(
+      metadata,
+      customMappings,
+      hostname,
+      getSiblingFieldLabels(element),
+    );
+    const bestMatch = classifications[0];
+    if (!bestMatch) {
+      skippedIds.push(selection.elementId);
+      continue;
+    }
+
+    let savedValues: SavedValue[] = [];
+    try {
+      const response = await sendMessage<SavedValue[]>({
+        type: 'GET_VALUES_FOR_FIELD',
+        payload: {
+          field: bestMatch.field,
+          ...(activeProfileId ? { profileId: activeProfileId, includeFallback: true } : {}),
+        },
+      });
+      if (response.success && response.data) {
+        savedValues = response.data;
+      }
+    } catch (err) {
+      logger.error('Failed to validate selected value for apply', err);
+    }
+
+    const chosen = savedValues.find((v) => v.id === selection.valueId);
+    if (!chosen) {
+      skippedIds.push(selection.elementId);
+      continue;
+    }
+
+    const applied = await applyControlValue(element, chosen.value);
+    if (applied) {
+      filledIds.push(selection.elementId);
+    } else {
+      skippedIds.push(selection.elementId);
+    }
+  }
+
+  return {
+    count: filledIds.length,
+    filledIds,
+    skippedIds,
+  };
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────
