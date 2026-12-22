@@ -21,6 +21,7 @@ import type {
   ExtensionSettings,
   ExportData,
   Profile,
+  DeduplicateMergeSelection,
 } from '../shared/types';
 import { logger } from '../shared/utils/logger';
 
@@ -101,6 +102,17 @@ async function dispatchMessage(message: ExtensionMessage): Promise<ExtensionResp
       if (!id) return { success: false, error: 'Missing id parameter' };
       await chromeStorage.deleteValue(id);
       return { success: true };
+    }
+
+    case 'DEDUPLICATE_VALUES': {
+      const selections = payload?.selections as DeduplicateMergeSelection[] | undefined;
+      if (!Array.isArray(selections)) {
+        return { success: false, error: 'Missing selections parameter' };
+      }
+      const result = await chromeStorage.deduplicateValues(selections);
+      return result.success
+        ? { success: true, data: result }
+        : { success: false, error: result.error ?? 'Deduplication failed', data: result };
     }
 
     // ─── Profiles ─────────────────────────────────────────────────

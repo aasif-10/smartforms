@@ -19,6 +19,8 @@ import type {
   ExportData,
   Profile,
   VaultStatus,
+  DeduplicateMergeSelection,
+  DeduplicateResult,
 } from '../types';
 import { DEFAULT_PROFILE_ID, DEFAULT_SETTINGS, EXPORT_VERSION } from '../types';
 import type { StorageService } from './storage-service';
@@ -540,6 +542,104 @@ class ChromeStorageService implements StorageService {
     }
     await this.writeValues(filtered);
     logger.info('Deleted saved value');
+  }
+
+  async deduplicateValues(selections: DeduplicateMergeSelection[]): Promise<DeduplicateResult> {
+    if (!Array.isArray(selections) || selections.length === 0) {
+      return {
+        success: false,
+        removedCount: 0,
+        preservedCount: 0,
+        error: 'No duplicate groups selected for cleanup.',
+      };
+    }
+
+    let snapshot: SavedValue[];
+    try {
+      snapshot = await this.getAllValues();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to read saved values.';
+      return { success: false, removedCount: 0, preservedCount: 0, error: message };
+    }
+
+    const existingIds = new Set(snapshot.map((v) => v.id));
+    const primaryIds = new Set<string>();
+    const removeIds = new Set<string>();
+
+    for (const sel of selections) {
+      if (!sel || typeof sel.primaryId !== 'string' || !sel.primaryId || !Array.isArray(sel.removeIds)) {
+        return {
+          success: false,
+          removedCount: 0,
+          preservedCount: 0,
+          error: 'Invalid deduplication selection.',
+        };
+      }
+      if (!existingIds.has(sel.primaryId)) {
+        return {
+          success: false,
+          removedCount: 0,
+          preservedCount: 0,
+          error: `Primary entry "${sel.primaryId}" no longer exists.`,
+        };
+      }
+      primaryIds.add(sel.primaryId);
+
+      for (const id of sel.removeIds) {
+        if (typeof id !== 'string' || !id || !existingIds.has(id)) {
+          return {
+            success: false,
+            removedCount: 0,
+            preservedCount: 0,
+            error: `Duplicate entry "${String(id)}" no longer exists.`,
+          };
+        }
+        if (id === sel.primaryId || primaryIds.has(id)) {
+          return {
+            success: false,
+            removedCount: 0,
+            preservedCount: 0,
+            error: 'Cannot delete a selected primary entry.',
+          };
+        }
+        removeIds.add(id);
+      }
+    }
+
+    if (removeIds.size === 0) {
+      return {
+        success: false,
+        removedCount: 0,
+        preservedCount: primaryIds.size,
+        error: 'No redundant entries selected for removal.',
+      };
+    }
+
+    const nextValues = snapshot.filter((v) => !removeIds.has(v.id));
+
+    try {
+      await this.writeValues(nextValues);
+      logger.info(`Deduplicated ${removeIds.size} saved value(s), preserved ${primaryIds.size} primary entry(ies)`);
+      return {
+        success: true,
+        removedCount: removeIds.size,
+        preservedCount: primaryIds.size,
+      };
+    } catch (err) {
+      // Attempt rollback to snapshot if write partially failed
+      try {
+        await this.writeValues(snapshot);
+      } catch {
+        // Ignore rollback error if storage is completely unavailable
+      }
+      const message = err instanceof Error ? err.message : 'Failed to persist deduplicated values.';
+      return {
+        success: false,
+        removedCount: 0,
+        preservedCount: 0,
+        error: message,
+      };
+    }
   }
 
   async findValueByContent(field: SemanticField, content: string): Promise<SavedValue | null> {
