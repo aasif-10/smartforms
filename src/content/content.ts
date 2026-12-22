@@ -1,6 +1,12 @@
 /** Keep existing and dynamically added form fields aligned with extension storage. */
 
-import type { ExtensionSettings, FieldOverride, ExtensionMessage, ExtensionResponse } from '../shared/types';
+import type {
+  CustomFieldDefinition,
+  ExtensionSettings,
+  FieldOverride,
+  ExtensionMessage,
+  ExtensionResponse,
+} from '../shared/types';
 import { DEFAULT_SETTINGS } from '../shared/types';
 import { KEYS as STORAGE_KEYS } from '../shared/storage/chrome-storage';
 import { isExcludedDomain } from '../shared/utils/excluded-domains';
@@ -16,6 +22,7 @@ const hostname = window.location.hostname;
 const fields = new Map<HTMLElement, AbortController>();
 const changedDuringLoad = new Set<string>();
 let customMappings: FieldOverride[] = [];
+let customFields: CustomFieldDefinition[] = [];
 let settings: ExtensionSettings = { ...DEFAULT_SETTINGS };
 let initialized = false;
 let disposed = false;
@@ -57,6 +64,7 @@ function processFields(added: HTMLElement[]): void {
         hostname,
         controller.signal,
         settings.activeProfileId,
+        customFields,
       ).catch(error => {
         if (!controller.signal.aborted) logger.error('Error processing field', error);
       });
@@ -93,7 +101,8 @@ function applyConfiguration(changes: Record<string, chrome.storage.StorageChange
   if (area !== 'local' || disposed) return;
   const settingsChange = changes[STORAGE_KEYS.SETTINGS];
   const mappingsChange = changes[STORAGE_KEYS.MAPPINGS];
-  if (!settingsChange && !mappingsChange) return;
+  const customFieldsChange = changes[STORAGE_KEYS.CUSTOM_FIELDS];
+  if (!settingsChange && !mappingsChange && !customFieldsChange) return;
 
   const previous = settings;
   if (settingsChange) {
@@ -105,8 +114,13 @@ function applyConfiguration(changes: Record<string, chrome.storage.StorageChange
     if (!initialized) changedDuringLoad.add(STORAGE_KEYS.MAPPINGS);
     customMappings = (mappingsChange.newValue as FieldOverride[] | undefined) ?? [];
   }
+  if (customFieldsChange) {
+    if (!initialized) changedDuringLoad.add(STORAGE_KEYS.CUSTOM_FIELDS);
+    customFields = (customFieldsChange.newValue as CustomFieldDefinition[] | undefined) ?? [];
+  }
   if (initialized && (
     mappingsChange ||
+    customFieldsChange ||
     previous.enabled !== settings.enabled ||
     previous.activeProfileId !== settings.activeProfileId ||
     isExcludedDomain(hostname, previous.excludedDomains) !== isExcludedDomain(hostname, settings.excludedDomains) ||
@@ -143,6 +157,7 @@ chrome.runtime?.onMessage?.addListener?.(
           hostname,
           settings.autoFillThreshold,
           settings.activeProfileId,
+          customFields,
         );
 
         sendResponse({ success: true, data: { count } });
@@ -159,12 +174,19 @@ chrome.runtime?.onMessage?.addListener?.(
 );
 async function initialize(): Promise<void> {
   try {
-    const stored = await chrome.storage.local.get([STORAGE_KEYS.SETTINGS, STORAGE_KEYS.MAPPINGS]);
+    const stored = await chrome.storage.local.get([
+      STORAGE_KEYS.SETTINGS,
+      STORAGE_KEYS.MAPPINGS,
+      STORAGE_KEYS.CUSTOM_FIELDS,
+    ]);
     if (!changedDuringLoad.has(STORAGE_KEYS.SETTINGS)) {
       settings = { ...DEFAULT_SETTINGS, ...stored[STORAGE_KEYS.SETTINGS] as Partial<ExtensionSettings> | undefined };
     }
     if (!changedDuringLoad.has(STORAGE_KEYS.MAPPINGS)) {
       customMappings = (stored[STORAGE_KEYS.MAPPINGS] as FieldOverride[] | undefined) ?? [];
+    }
+    if (!changedDuringLoad.has(STORAGE_KEYS.CUSTOM_FIELDS)) {
+      customFields = (stored[STORAGE_KEYS.CUSTOM_FIELDS] as CustomFieldDefinition[] | undefined) ?? [];
     }
   } catch {
     logger.warn('Failed to load extension configuration, using available settings');

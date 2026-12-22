@@ -12,6 +12,7 @@
  */
 
 import type {
+  CustomFieldDefinition,
   FieldClassification,
   SavedValue,
   FieldOverride,
@@ -56,6 +57,7 @@ export async function processFieldForAutofill(
   hostname: string,
   signal?: AbortSignal,
   activeProfileId?: string,
+  customFields: CustomFieldDefinition[] = [],
 ): Promise<FieldClassification[]> {
   // Skip sensitive
   if (signal?.aborted || isSensitiveElement(element)) {
@@ -70,7 +72,7 @@ export async function processFieldForAutofill(
     return [];
   }
   const siblingLabels = getSiblingFieldLabels(element);
-  const classifications = classifyField(metadata, customMappings, hostname, siblingLabels);
+  const classifications = classifyField(metadata, customMappings, hostname, siblingLabels, customFields);
 
   if (classifications.length === 0) {
     logger.debug('No classification for field, skipping autofill');
@@ -78,7 +80,9 @@ export async function processFieldForAutofill(
   }
 
   const bestMatch = classifications[0];
-  const fieldEntry = FIELD_TAXONOMY.find((e) => e.key === bestMatch.field);
+  const fieldEntry =
+    FIELD_TAXONOMY.find((e) => e.key === bestMatch.field) ??
+    customFields.find((e) => e.key === bestMatch.field);
   const fieldLabel = fieldEntry?.label ?? bestMatch.field;
 
   // Fetch saved values from background
@@ -334,6 +338,7 @@ export async function fillEntireForm(
   hostname: string,
   threshold: number,
   activeProfileId?: string,
+  customFields: CustomFieldDefinition[] = [],
 ): Promise<number> {
   const elements = detectFields();
   let filledCount = 0;
@@ -355,6 +360,7 @@ export async function fillEntireForm(
       customMappings,
       hostname,
       getSiblingFieldLabels(element),
+      customFields,
     );
 
     const bestMatch = classifications[0];
