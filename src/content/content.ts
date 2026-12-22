@@ -1,7 +1,20 @@
 /** Keep existing and dynamically added form fields aligned with extension storage. */
 
-import type { ExtensionSettings, FieldOverride, ExtensionMessage, ExtensionResponse } from '../shared/types';
-import { DEFAULT_SETTINGS } from '../shared/types';
+import type {
+  ExtensionSettings,
+  FieldOverride,
+  ExtensionMessage,
+  ExtensionResponse,
+  Profile,
+  SavedValue,
+} from '../shared/types';
+import { DEFAULT_PROFILE_ID, DEFAULT_SETTINGS } from '../shared/types';
+import { isSensitiveElement } from '../shared/constants/sensitive';
+import { applyControlValue } from './control-utils';
+import {
+  mountQuickFillPalette,
+  unmountQuickFillPalette,
+} from './ui/QuickFillCommandPalette';
 import { KEYS as STORAGE_KEYS } from '../shared/storage/chrome-storage';
 import { isExcludedDomain } from '../shared/utils/excluded-domains';
 import { logger } from '../shared/utils/logger';
@@ -66,6 +79,7 @@ function processFields(added: HTMLElement[]): void {
 
 function cleanup(): void {
   stopObserving();
+  unmountQuickFillPalette();
   for (const [field, controller] of fields) detachField(field, controller);
   destroyShadowContainer();
 }
@@ -176,6 +190,95 @@ async function initialize(): Promise<void> {
   refreshFields();
 }
 
+function isEligibleQuickFillTarget(el: HTMLElement | null): el is HTMLElement {
+  if (!el || !el.isConnected || isSensitiveElement(el)) return false;
+  if (el instanceof HTMLInputElement) {
+    if (el.disabled || el.readOnly) return false;
+    return !['password', 'hidden', 'file', 'submit', 'button', 'reset', 'image'].includes(
+      el.type.toLowerCase(),
+    );
+  }
+  if (el instanceof HTMLTextAreaElement) {
+    return !el.disabled && !el.readOnly;
+  }
+  if (el instanceof HTMLSelectElement) {
+    return !el.disabled;
+  }
+  return false;
+}
+
+function sendRuntimeMessage<T>(message: ExtensionMessage): Promise<ExtensionResponse<T>> {
+  return new Promise((resolve) => {
+    chrome.runtime.sendMessage(message, (response: ExtensionResponse<T>) => {
+      if (chrome.runtime.lastError) {
+        resolve({ success: false, error: chrome.runtime.lastError.message });
+      } else {
+        resolve(response ?? { success: false, error: 'No response' });
+      }
+    });
+  });
+}
+
+async function openQuickFillPalette(): Promise<void> {
+  const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const targetField = isEligibleQuickFillTarget(previousFocus) ? previousFocus : null;
+
+  const profilesResp = await sendRuntimeMessage<Profile[]>({ type: 'GET_PROFILES' });
+  const profiles = profilesResp.success && profilesResp.data ? profilesResp.data : [];
+
+  mountQuickFillPalette({
+    profiles,
+    activeProfileId: settings.activeProfileId || DEFAULT_PROFILE_ID,
+    hasTargetField: Boolean(targetField),
+    onLoadValues: async (profileId: string): Promise<SavedValue[]> => {
+      const resp = await sendRuntimeMessage<SavedValue[]>({ type: 'GET_ALL_VALUES' });
+      if (!resp.success) {
+        throw new Error(resp.error ?? 'Failed to load saved values.');
+      }
+      const all = resp.data ?? [];
+      return all.filter((v) => (v.profileId ?? DEFAULT_PROFILE_ID) === profileId);
+    },
+    onSelectValue: async (savedValue: SavedValue): Promise<void> => {
+      if (targetField && isEligibleQuickFillTarget(targetField)) {
+        await applyControlValue(targetField, savedValue.value);
+      }
+    },
+    onFillEntireForm: async (profileId: string): Promise<number> => {
+      return fillEntireForm(
+        customMappings,
+        hostname,
+        settings.autoFillThreshold,
+        profileId,
+      );
+    },
+    onClose: () => {
+      unmountQuickFillPalette();
+      if (previousFocus && previousFocus.isConnected) {
+        previousFocus.focus();
+      }
+    },
+  });
+}
+
+function handleQuickFillShortcut(e: KeyboardEvent): void {
+  if (
+    disposed ||
+    !settings.enabled ||
+    settings.enableQuickFillPalette === false ||
+    isExcludedDomain(hostname, settings.excludedDomains)
+  ) {
+    return;
+  }
+
+  if (e.altKey && e.shiftKey && e.key.toLowerCase() === 'f') {
+    e.preventDefault();
+    e.stopPropagation();
+    void openQuickFillPalette();
+  }
+}
+
+document.addEventListener('keydown', handleQuickFillShortcut, true);
+
 chrome.storage.onChanged.addListener(applyConfiguration);
 
 if (document.readyState === 'loading') {
@@ -186,6 +289,7 @@ if (document.readyState === 'loading') {
 
 window.addEventListener('unload', () => {
   disposed = true;
+  document.removeEventListener('keydown', handleQuickFillShortcut, true);
   chrome.storage.onChanged.removeListener(applyConfiguration);
   cleanup();
 }, { once: true });

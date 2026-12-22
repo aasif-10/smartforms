@@ -162,6 +162,8 @@ export interface ExtensionSettings {
   activeProfileId: string;
   /** Auto-lock timeout in minutes when passphrase lock is enabled (0 = disabled). */
   autoLockMinutes: number;
+  /** Enable keyboard-first quick-fill command palette (Alt+Shift+F). */
+  enableQuickFillPalette?: boolean;
 }
 
 export const DEFAULT_SETTINGS: ExtensionSettings = {
@@ -175,6 +177,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   logLevel: 'warn',
   activeProfileId: DEFAULT_PROFILE_ID,
   autoLockMinutes: 15,
+  enableQuickFillPalette: true,
 };
 
 // ─── Vault Security ────────────────────────────────────────────────────
