@@ -47,6 +47,204 @@ const autofillFields = new WeakMap<HTMLElement, {
   cleanup: () => void;
 }>();
 
+/** Snapshot of a field's state prior to autofill, for undo recovery. */
+export interface FieldSnapshot {
+  element: HTMLElement;
+  previousValue: string;
+  previousCheckedElement?: HTMLInputElement | null;
+  previousAriaChecked?: Array<{ radio: HTMLElement; checked: string | null }>;
+  previousAriaSelected?: Array<{ option: HTMLElement; selected: string | null }>;
+}
+
+const MAX_UNDO_STACK_DEPTH = 20;
+const fillUndoStack: FieldSnapshot[][] = [];
+
+function pushUndoBatch(batch: FieldSnapshot[]): void {
+  if (batch.length === 0) return;
+  fillUndoStack.push(batch);
+  if (fillUndoStack.length > MAX_UNDO_STACK_DEPTH) {
+    fillUndoStack.shift();
+  }
+}
+
+function captureFieldSnapshot(element: HTMLElement): FieldSnapshot {
+  if (isRadioInput(element)) {
+    const members = getRadioGroupMembers(element);
+    const checked = members.find((m) => m.checked) ?? null;
+    return {
+      element,
+      previousValue: checked?.value ?? '',
+      previousCheckedElement: checked,
+    };
+  }
+
+  if (isAriaRadioGroup(element)) {
+    const radios = Array.from(element.querySelectorAll<HTMLElement>('[role="radio"]'));
+    return {
+      element,
+      previousValue: getControlValue(element),
+      previousAriaChecked: radios.map((radio) => ({
+        radio,
+        checked: radio.getAttribute('aria-checked'),
+      })),
+    };
+  }
+
+  if (element instanceof HTMLSelectElement) {
+    return {
+      element,
+      previousValue: element.value,
+    };
+  }
+
+  if (isAriaDropdown(element)) {
+    const optionNodes = new Set<HTMLElement>();
+    for (const opt of element.querySelectorAll<HTMLElement>('[role="option"]')) {
+      optionNodes.add(opt);
+    }
+    const controlledIds = [
+      element.getAttribute('aria-controls'),
+      element.getAttribute('aria-owns'),
+    ]
+      .filter((v): v is string => Boolean(v))
+      .flatMap((v) => v.split(/\s+/));
+    for (const cid of controlledIds) {
+      const target = document.getElementById(cid);
+      if (!target) continue;
+      for (const opt of target.querySelectorAll<HTMLElement>('[role="option"]')) {
+        optionNodes.add(opt);
+      }
+    }
+    return {
+      element,
+      previousValue: getControlValue(element),
+      previousAriaSelected: Array.from(optionNodes).map((option) => ({
+        option,
+        selected: option.getAttribute('aria-selected'),
+      })),
+    };
+  }
+
+  return {
+    element,
+    previousValue: getControlValue(element),
+  };
+}
+
+function restoreFieldSnapshot(snapshot: FieldSnapshot): boolean {
+  const { element } = snapshot;
+  if (!element.isConnected) return false;
+
+  if (isRadioInput(element)) {
+    const members = getRadioGroupMembers(element);
+    for (const member of members) {
+      member.checked = false;
+    }
+    const target = snapshot.previousCheckedElement;
+    if (target && target.isConnected) {
+      target.checked = true;
+      target.dispatchEvent(new Event('input', { bubbles: true }));
+      target.dispatchEvent(new Event('change', { bubbles: true }));
+    } else {
+      element.dispatchEvent(new Event('input', { bubbles: true }));
+      element.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    return true;
+  }
+
+  if (isAriaRadioGroup(element) && snapshot.previousAriaChecked) {
+    for (const entry of snapshot.previousAriaChecked) {
+      if (!entry.radio.isConnected) continue;
+      if (entry.checked === null) {
+        entry.radio.removeAttribute('aria-checked');
+      } else {
+        entry.radio.setAttribute('aria-checked', entry.checked);
+      }
+    }
+    element.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  }
+
+  if (element instanceof HTMLSelectElement) {
+    element.value = snapshot.previousValue;
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+    element.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  }
+
+  if (isAriaDropdown(element)) {
+    if (snapshot.previousAriaSelected && snapshot.previousAriaSelected.length > 0) {
+      for (const entry of snapshot.previousAriaSelected) {
+        if (!entry.option.isConnected) continue;
+        if (entry.selected === null) {
+          entry.option.removeAttribute('aria-selected');
+        } else {
+          entry.option.setAttribute('aria-selected', entry.selected);
+        }
+      }
+    } else if (element instanceof HTMLInputElement) {
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+      if (setter) setter.call(element, snapshot.previousValue);
+      else element.value = snapshot.previousValue;
+    } else {
+      element.textContent = snapshot.previousValue;
+    }
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+    element.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  }
+
+  if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
+    const proto =
+      element instanceof HTMLInputElement
+        ? window.HTMLInputElement.prototype
+        : window.HTMLTextAreaElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    if (setter) setter.call(element, snapshot.previousValue);
+    else element.value = snapshot.previousValue;
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+    element.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  }
+
+  if (element.getAttribute('contenteditable') === 'true' || element.getAttribute('role') === 'textbox') {
+    element.textContent = snapshot.previousValue;
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+    element.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Undo the most recent autofill operation (bulk fill or suggestion acceptance).
+ * Returns the number of connected fields restored.
+ */
+export function undoLastFill(): number {
+  const batch = fillUndoStack.pop();
+  if (!batch || batch.length === 0) return 0;
+
+  let restoredCount = 0;
+  for (let i = batch.length - 1; i >= 0; i--) {
+    if (restoreFieldSnapshot(batch[i])) {
+      restoredCount++;
+    }
+  }
+  logger.info(`Undo last fill completed: ${restoredCount} fields restored`);
+  return restoredCount;
+}
+
+/** Get the current number of undoable autofill batches. */
+export function getUndoStackDepth(): number {
+  return fillUndoStack.length;
+}
+
+/** Clear all stored undo snapshots (used on teardown/tests). */
+export function clearUndoStack(): void {
+  fillUndoStack.length = 0;
+}
+
 /**
  * Process a field for autofill: classify, fetch saved values, show suggestions.
  */
@@ -222,12 +420,17 @@ async function handleAcceptSuggestion(
   field: HTMLElement,
   savedValue: SavedValue
 ): Promise<void> {
+  // Snapshot prior value for undo before mutating the field
+  const snapshot = captureFieldSnapshot(field);
+
   // Set the value
   const applied = await applyControlValue(field, savedValue.value);
   if (!applied) {
     logger.debug(`Could not apply suggestion for field: ${savedValue.field}`);
     return;
   }
+
+  pushUndoBatch([snapshot]);
 
   // Update usage count
   sendMessage({
@@ -336,6 +539,7 @@ export async function fillEntireForm(
   activeProfileId?: string,
 ): Promise<number> {
   const elements = detectFields();
+  const undoBatch: FieldSnapshot[] = [];
   let filledCount = 0;
 
   for (const element of elements) {
@@ -394,10 +598,12 @@ export async function fillEntireForm(
       !findMatchingSelectOption(element, value.value)
     ) continue;
 
+    const snapshot = captureFieldSnapshot(element);
     const applied = await applyControlValue(element, value.value);
 
     if (!applied || !matchesControlValue(element, value.value)) continue;
 
+    undoBatch.push(snapshot);
     filledCount++;
 
     if (!value.id.startsWith('inferred-')) {
@@ -414,6 +620,7 @@ export async function fillEntireForm(
     }
   }
 
+  pushUndoBatch(undoBatch);
   logger.info(`Fill Entire Form completed: ${filledCount} fields filled`);
   return filledCount;
 }

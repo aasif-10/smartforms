@@ -30,6 +30,7 @@ export const App: React.FC = () => {
   const vault = useVault();
   const [isFilling, setIsFilling] = useState(false);
   const [fillMessage, setFillMessage] = useState('');
+  const [canUndoFill, setCanUndoFill] = useState(false);
 
   const isVaultLocked = vault.status.lockEnabled && vault.status.isLocked;
 
@@ -62,14 +63,53 @@ export const App: React.FC = () => {
 
       if (!response?.success) {
         setFillMessage(response?.error ?? 'Could not fill this page.');
+        setCanUndoFill(false);
         return;
       }
 
       const count = response.data?.count ?? 0;
+      setCanUndoFill(count > 0);
       setFillMessage(
         count > 0
           ? `Successfully filled ${count} field${count === 1 ? '' : 's'}.`
           : 'No eligible empty fields found.',
+      );
+    } catch {
+      setFillMessage('Cannot access this page. Try refreshing it first.');
+      setCanUndoFill(false);
+    } finally {
+      setIsFilling(false);
+    }
+  };
+
+  const handleUndoLastFill = async () => {
+    setIsFilling(true);
+    try {
+      const [tab] = await chrome.tabs.query({
+        active: true,
+        currentWindow: true,
+      });
+
+      if (!tab.id) {
+        setFillMessage('No active tab found.');
+        return;
+      }
+
+      const response = await chrome.tabs.sendMessage(tab.id, {
+        type: 'UNDO_LAST_FILL',
+      });
+
+      if (!response?.success) {
+        setFillMessage(response?.error ?? 'Could not undo the last fill.');
+        return;
+      }
+
+      const count = response.data?.count ?? 0;
+      setCanUndoFill(false);
+      setFillMessage(
+        count > 0
+          ? `Restored ${count} field${count === 1 ? '' : 's'}.`
+          : 'Nothing left to undo.',
       );
     } catch {
       setFillMessage('Cannot access this page. Try refreshing it first.');
@@ -232,9 +272,21 @@ export const App: React.FC = () => {
           </button>
 
           {fillMessage && (
-            <p className="sf-fill-form-status" role="status">
-              {fillMessage}
-            </p>
+            <div className="sf-fill-form-feedback">
+              <p className="sf-fill-form-status" role="status">
+                {fillMessage}
+              </p>
+              {canUndoFill && (
+                <button
+                  type="button"
+                  className="sf-btn sf-btn-secondary sf-btn-small"
+                  onClick={() => void handleUndoLastFill()}
+                  disabled={isFilling}
+                >
+                  Undo last fill
+                </button>
+              )}
+            </div>
           )}
         </div>
         {/* Error Banner */}

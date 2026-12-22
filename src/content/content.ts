@@ -8,7 +8,7 @@ import { logger } from '../shared/utils/logger';
 import { detectFields } from './field-detector';
 import { startObserving, stopObserving } from './observer';
 import { shouldRunOnPage } from './page-heuristic';
-import { cleanupField, processFieldForAutofill, fillEntireForm } from './autofill';
+import { cleanupField, processFieldForAutofill, fillEntireForm, undoLastFill } from './autofill';
 import { attachSavePrompt, detachSavePrompt } from './save-prompt';
 import { destroyShadowContainer } from './ui/shadow-container';
 
@@ -123,6 +123,19 @@ chrome.runtime?.onMessage?.addListener?.(
     _sender: chrome.runtime.MessageSender,
     sendResponse: (response: ExtensionResponse) => void,
   ): boolean => {
+    if (message.type === 'UNDO_LAST_FILL') {
+      try {
+        const count = undoLastFill();
+        sendResponse({ success: true, data: { count } });
+      } catch (error) {
+        sendResponse({
+          success: false,
+          error: error instanceof Error ? error.message : 'Failed to undo last fill.',
+        });
+      }
+      return false;
+    }
+
     if (message.type !== 'FILL_FORM') return false;
 
     void (async () => {
