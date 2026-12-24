@@ -7,6 +7,7 @@ import type {
   ExtensionResponse,
   Profile,
   SavedValue,
+  ApplyFillSelection,
 } from '../shared/types';
 import { DEFAULT_PROFILE_ID, DEFAULT_SETTINGS } from '../shared/types';
 import { isSensitiveElement } from '../shared/constants/sensitive';
