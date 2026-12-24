@@ -21,6 +21,7 @@ import type {
   FillPreviewResult,
   ApplyFillSelection,
   ApplyFillResult,
+  SemanticField,
 } from '../shared/types';
 import { detectFields, extractFieldMetadata, getSiblingFieldLabels } from './field-detector';
 import { classifyField } from '../shared/classifier/field-classifier';
@@ -452,11 +453,39 @@ const SUPPORTED_PREVIEW_INPUT_TYPES = new Set([
   'radio',
 ]);
 
-/** Registry mapping stable preview element IDs to DOM elements without mutating the DOM. */
-const previewElementRegistry = new Map<string, HTMLElement>();
+interface PreviewElementReference {
+  element: HTMLElement;
+  semanticField: SemanticField;
+  initialValue: string;
+}
+
+interface FillPreviewContext {
+  id: string;
+  elements: Map<string, PreviewElementReference>;
+  isApplying: boolean;
+}
+
+let activePreviewContext: FillPreviewContext | null = null;
+let previewSequence = 0;
+
+function createPreviewId(): string {
+  previewSequence++;
+  const suffix =
+    typeof globalThis.crypto?.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID()
+      : `${Date.now()}-${previewSequence}`;
+  return `sf-preview-${suffix}`;
+}
 
 function isElementUnavailableForFill(element: HTMLElement): boolean {
-  if (!element.isConnected || isSensitiveElement(element)) {
+  if (
+    !element.isConnected ||
+    element.matches(':disabled') ||
+    element.getAttribute('aria-disabled') === 'true' ||
+    element.getAttribute('aria-readonly') === 'true' ||
+    element.getAttribute('contenteditable') === 'false' ||
+    isSensitiveElement(element)
+  ) {
     return true;
   }
   if (element instanceof HTMLInputElement) {
@@ -479,38 +508,56 @@ export async function generateFillPreview(
   hostname: string,
   activeProfileId?: string,
 ): Promise<FillPreviewResult> {
-  previewElementRegistry.clear();
-  const elements = detectFields();
+  if (activePreviewContext?.isApplying) {
+    throw new Error('A selected fill is already in progress. Try previewing again shortly.');
+  }
+
+  const previewId = createPreviewId();
+  const context: FillPreviewContext = {
+    id: previewId,
+    elements: new Map(),
+    isApplying: false,
+  };
+  activePreviewContext = context;
   const fields: FillPreviewField[] = [];
   let excludedCount = 0;
-
-  for (let index = 0; index < elements.length; index++) {
-    const element = elements[index];
-    if (isElementUnavailableForFill(element)) {
+  const elements = detectFields(document, {
+    onExcluded: () => {
       excludedCount++;
-      continue;
-    }
+    },
+  });
+  const seenElements = new Set<HTMLElement>();
 
-    const metadata = extractFieldMetadata(element);
-    if (isSensitiveText(metadata.combinedText)) {
-      excludedCount++;
-      continue;
-    }
+  try {
+    for (let index = 0; index < elements.length; index++) {
+      const element = elements[index];
+      if (seenElements.has(element)) continue;
+      seenElements.add(element);
 
-    const classifications = classifyField(
-      metadata,
-      customMappings,
-      hostname,
-      getSiblingFieldLabels(element),
-    );
-    const bestMatch = classifications[0];
-    if (!bestMatch) {
-      excludedCount++;
-      continue;
-    }
+      if (isElementUnavailableForFill(element)) {
+        excludedCount++;
+        continue;
+      }
+      const initialValue = getControlValue(element);
 
-    let savedValues: SavedValue[] = [];
-    try {
+      const metadata = extractFieldMetadata(element);
+      if (isSensitiveText(metadata.combinedText)) {
+        excludedCount++;
+        continue;
+      }
+
+      const classifications = classifyField(
+        metadata,
+        customMappings,
+        hostname,
+        getSiblingFieldLabels(element),
+      );
+      const bestMatch = classifications[0];
+      if (!bestMatch) {
+        excludedCount++;
+        continue;
+      }
+
       const response = await sendMessage<SavedValue[]>({
         type: 'GET_VALUES_FOR_FIELD',
         payload: {
@@ -518,46 +565,69 @@ export async function generateFillPreview(
           ...(activeProfileId ? { profileId: activeProfileId, includeFallback: true } : {}),
         },
       });
-      if (response.success && response.data) {
-        savedValues = response.data;
-      } else if (response.error?.toLowerCase().includes('vault is locked')) {
-        throw new Error(response.error);
+      if (!response.success) {
+        throw new Error(response.error ?? 'Unable to retrieve saved values for preview.');
       }
-    } catch (err) {
-      if (err instanceof Error && err.message.toLowerCase().includes('vault is locked')) {
-        throw err;
+      if (!Array.isArray(response.data)) {
+        throw new Error('Received invalid saved values while preparing the preview.');
       }
-      logger.error('Failed to fetch saved values for preview', err);
+
+      const savedValues = response.data.filter(
+        (value) =>
+          value.field === bestMatch.field &&
+          typeof value.id === 'string' &&
+          value.id.length > 0 &&
+          typeof value.value === 'string' &&
+          value.value.trim().length > 0,
+      );
+      const uniqueValues = savedValues.filter(
+        (value, valueIndex) =>
+          savedValues.findIndex((candidate) => candidate.id === value.id) === valueIndex,
+      );
+      if (
+        !element.isConnected ||
+        getControlValue(element) !== initialValue ||
+        uniqueValues.length === 0
+      ) {
+        excludedCount++;
+        continue;
+      }
+
+      const elementId = `${previewId}:${index}`;
+      const fieldEntry = FIELD_TAXONOMY.find((entry) => entry.key === bestMatch.field);
+      const label =
+        metadata.label ||
+        metadata.ariaLabel ||
+        metadata.placeholder ||
+        fieldEntry?.label ||
+        bestMatch.field;
+
+      fields.push({
+        elementId,
+        index,
+        label,
+        semanticField: bestMatch.field,
+        confidence: bestMatch.confidence,
+        source: bestMatch.source,
+        selectedValueId: uniqueValues[0].id,
+        availableValues: uniqueValues.map((value) => ({
+          id: value.id,
+          value: value.value,
+          ...(value.label ? { label: value.label } : {}),
+        })),
+      });
+      context.elements.set(elementId, {
+        element,
+        semanticField: bestMatch.field,
+        initialValue,
+      });
     }
 
-    if (savedValues.length === 0) {
-      excludedCount++;
-      continue;
-    }
-
-    const elementId = `sf-preview-${index}`;
-    previewElementRegistry.set(elementId, element);
-
-    const fieldEntry = FIELD_TAXONOMY.find((e) => e.key === bestMatch.field);
-    const label = metadata.label || metadata.ariaLabel || metadata.placeholder || fieldEntry?.label || bestMatch.field;
-
-    fields.push({
-      elementId,
-      index,
-      label,
-      semanticField: bestMatch.field,
-      confidence: bestMatch.confidence,
-      source: bestMatch.source,
-      selectedValueId: savedValues[0].id,
-      availableValues: savedValues.map((v) => ({
-        id: v.id,
-        value: v.value,
-        ...(v.label ? { label: v.label } : {}),
-      })),
-    });
+    return { previewId, fields, excludedCount };
+  } catch (error) {
+    if (activePreviewContext === context) activePreviewContext = null;
+    throw error;
   }
-
-  return { fields, excludedCount };
 }
 
 /**
@@ -566,6 +636,7 @@ export async function generateFillPreview(
  * Never falls back to filling unselected or entire-form fields.
  */
 export async function applySelectedFill(
+  previewId: string,
   selections: ApplyFillSelection[],
   customMappings: FieldOverride[],
   hostname: string,
@@ -575,66 +646,139 @@ export async function applySelectedFill(
     return { count: 0, filledIds: [], skippedIds: [] };
   }
 
-  const filledIds: string[] = [];
   const skippedIds: string[] = [];
+  const context = activePreviewContext;
+  if (!context || context.id !== previewId || context.isApplying) {
+    return {
+      count: 0,
+      filledIds: [],
+      skippedIds: selections.map((selection) =>
+        selection && typeof selection.elementId === 'string' ? selection.elementId : '',
+      ),
+    };
+  }
 
-  for (const selection of selections) {
-    if (!selection || typeof selection.elementId !== 'string' || typeof selection.valueId !== 'string') {
-      continue;
-    }
+  const filledIds: string[] = [];
+  const processedIds = new Set<string>();
 
-    const element = previewElementRegistry.get(selection.elementId);
-    if (!element || isElementUnavailableForFill(element)) {
-      skippedIds.push(selection.elementId);
-      continue;
-    }
-
-    const metadata = extractFieldMetadata(element);
-    if (isSensitiveText(metadata.combinedText)) {
-      skippedIds.push(selection.elementId);
-      continue;
-    }
-
-    const classifications = classifyField(
-      metadata,
-      customMappings,
-      hostname,
-      getSiblingFieldLabels(element),
-    );
-    const bestMatch = classifications[0];
-    if (!bestMatch) {
-      skippedIds.push(selection.elementId);
-      continue;
-    }
-
-    let savedValues: SavedValue[] = [];
-    try {
-      const response = await sendMessage<SavedValue[]>({
-        type: 'GET_VALUES_FOR_FIELD',
-        payload: {
-          field: bestMatch.field,
-          ...(activeProfileId ? { profileId: activeProfileId, includeFallback: true } : {}),
-        },
-      });
-      if (response.success && response.data) {
-        savedValues = response.data;
+  context.isApplying = true;
+  try {
+    for (const selection of selections) {
+      if (!selection || typeof selection.elementId !== 'string' || typeof selection.valueId !== 'string') {
+        skippedIds.push('');
+        continue;
       }
-    } catch (err) {
-      logger.error('Failed to validate selected value for apply', err);
-    }
 
-    const chosen = savedValues.find((v) => v.id === selection.valueId);
-    if (!chosen) {
-      skippedIds.push(selection.elementId);
-      continue;
-    }
+      if (processedIds.has(selection.elementId)) {
+        skippedIds.push(selection.elementId);
+        continue;
+      }
+      processedIds.add(selection.elementId);
 
-    const applied = await applyControlValue(element, chosen.value);
-    if (applied) {
-      filledIds.push(selection.elementId);
-    } else {
-      skippedIds.push(selection.elementId);
+      if (activePreviewContext !== context) {
+        skippedIds.push(selection.elementId);
+        continue;
+      }
+
+      const reference = context.elements.get(selection.elementId);
+      const element = reference?.element;
+      if (!element || isElementUnavailableForFill(element)) {
+        skippedIds.push(selection.elementId);
+        continue;
+      }
+      if (getControlValue(element) !== reference.initialValue) {
+        skippedIds.push(selection.elementId);
+        continue;
+      }
+
+      const metadata = extractFieldMetadata(element);
+      if (isSensitiveText(metadata.combinedText)) {
+        skippedIds.push(selection.elementId);
+        continue;
+      }
+
+      const classifications = classifyField(
+        metadata,
+        customMappings,
+        hostname,
+        getSiblingFieldLabels(element),
+      );
+      const bestMatch = classifications[0];
+      if (!bestMatch || bestMatch.field !== reference.semanticField) {
+        skippedIds.push(selection.elementId);
+        continue;
+      }
+
+      let response: ExtensionResponse<SavedValue[]>;
+      try {
+        response = await sendMessage<SavedValue[]>({
+          type: 'GET_VALUES_FOR_FIELD',
+          payload: {
+            field: bestMatch.field,
+            ...(activeProfileId ? { profileId: activeProfileId, includeFallback: true } : {}),
+          },
+        });
+      } catch (err) {
+        logger.error('Failed to validate selected value for apply', err);
+        skippedIds.push(selection.elementId);
+        continue;
+      }
+      if (!response.success || !Array.isArray(response.data)) {
+        logger.error('Unable to validate selected saved value for apply', response.error);
+        skippedIds.push(selection.elementId);
+        continue;
+      }
+
+      if (
+        activePreviewContext !== context ||
+        isElementUnavailableForFill(element) ||
+        getControlValue(element) !== reference.initialValue
+      ) {
+        skippedIds.push(selection.elementId);
+        continue;
+      }
+
+      const chosen = response.data.find(
+        (value) =>
+          value.id === selection.valueId &&
+          value.field === reference.semanticField &&
+          typeof value.value === 'string' &&
+          value.value.trim().length > 0,
+      );
+      if (!chosen) {
+        skippedIds.push(selection.elementId);
+        continue;
+      }
+
+      let applied = false;
+      try {
+        applied = await applyControlValue(element, chosen.value);
+      } catch (err) {
+        logger.error('Failed to apply selected saved value', err);
+      }
+      if (
+        applied &&
+        activePreviewContext === context &&
+        element.isConnected &&
+        matchesControlValue(element, chosen.value)
+      ) {
+        filledIds.push(selection.elementId);
+        void sendMessage({
+          type: 'UPDATE_VALUE',
+          payload: {
+            id: chosen.id,
+            updates: {
+              lastUsedAt: Date.now(),
+              usageCount: (Number.isFinite(chosen.usageCount) ? chosen.usageCount : 0) + 1,
+            },
+          },
+        });
+      } else {
+        skippedIds.push(selection.elementId);
+      }
     }
+  } finally {
+    context.isApplying = false;
   }
 
   return {

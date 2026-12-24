@@ -7,7 +7,7 @@ import type {
   ExtensionResponse,
   Profile,
   SavedValue,
-  ApplyFillSelection,
+  ApplyFillRequest,
 } from '../shared/types';
 import { DEFAULT_PROFILE_ID, DEFAULT_SETTINGS } from '../shared/types';
 import { isSensitiveElement } from '../shared/constants/sensitive';
@@ -39,6 +39,24 @@ let customMappings: FieldOverride[] = [];
 let settings: ExtensionSettings = { ...DEFAULT_SETTINGS };
 let initialized = false;
 let disposed = false;
+
+function isApplyFillRequest(payload: unknown): payload is ApplyFillRequest {
+  if (!payload || typeof payload !== 'object') return false;
+  const request = payload as Partial<ApplyFillRequest>;
+  return (
+    typeof request.previewId === 'string' &&
+    request.previewId.length > 0 &&
+    Array.isArray(request.selections) &&
+    request.selections.every(
+      (selection) =>
+        Boolean(selection) &&
+        typeof selection.elementId === 'string' &&
+        selection.elementId.length > 0 &&
+        typeof selection.valueId === 'string' &&
+        selection.valueId.length > 0,
+    )
+  );
+}
 
 function detachField(field: HTMLElement, controller: AbortController): void {
   controller.abort();
@@ -169,14 +187,14 @@ chrome.runtime?.onMessage?.addListener?.(
           return;
         }
 
-        const payload = message.payload as { selections?: ApplyFillSelection[] } | undefined;
-        if (payload && 'selections' in payload) {
-          if (!Array.isArray(payload.selections)) {
+        if (message.payload !== undefined) {
+          if (!isApplyFillRequest(message.payload)) {
             sendResponse({ success: false, error: 'Invalid fill selections payload.' });
             return;
           }
           const result = await applySelectedFill(
-            payload.selections,
+            message.payload.previewId,
+            message.payload.selections,
             customMappings,
             hostname,
             settings.activeProfileId,

@@ -13,8 +13,10 @@ import { VaultLockScreen } from './components/VaultLockScreen';
 import { FillPreviewPanel } from './components/FillPreviewPanel';
 import { DeduplicateModal } from './components/DeduplicateModal';
 import type {
+  ApplyFillRequest,
   ApplyFillResult,
-  ApplyFillSelection,
+  ExtensionMessage,
+  ExtensionResponse,
   FillPreviewResult,
 } from '../shared/types';
 import {
@@ -38,6 +40,7 @@ export const App: React.FC = () => {
   const [isFilling, setIsFilling] = useState(false);
   const [fillMessage, setFillMessage] = useState('');
   const [showFillPreview, setShowFillPreview] = useState(false);
+  const [previewTabId, setPreviewTabId] = useState<number | null>(null);
   const [showDeduplicateModal, setShowDeduplicateModal] = useState(false);
 
   const isVaultLocked = vault.status.lockEnabled && vault.status.isLocked;
@@ -87,42 +90,57 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleLoadPreview = React.useCallback(async (): Promise<FillPreviewResult> => {
-    const [tab] = await chrome.tabs.query({
-      active: true,
-      currentWindow: true,
-    });
-    if (!tab?.id) {
-      throw new Error('No active tab found.');
-    }
-    const response = await chrome.tabs.sendMessage(tab.id, {
-      type: 'PREVIEW_FILL',
-    });
-    if (!response?.success || !response.data) {
-      throw new Error(response?.error ?? 'Could not preview this page.');
-    }
-    return response.data as FillPreviewResult;
-  }, []);
-
-  const handleApplyPreview = React.useCallback(
-    async (selections: ApplyFillSelection[]): Promise<ApplyFillResult> => {
+  const handleOpenFillPreview = async () => {
+    setFillMessage('');
+    try {
       const [tab] = await chrome.tabs.query({
         active: true,
         currentWindow: true,
       });
-      if (!tab?.id) {
+      if (tab?.id === undefined) {
         throw new Error('No active tab found.');
       }
-      const response = await chrome.tabs.sendMessage(tab.id, {
+      setPreviewTabId(tab.id);
+      setShowFillPreview(true);
+    } catch (error) {
+      setFillMessage(
+        error instanceof Error ? error.message : 'Cannot access the active page.',
+      );
+    }
+  };
+
+  const handleLoadPreview = React.useCallback(async (): Promise<FillPreviewResult> => {
+    if (previewTabId === null) {
+      throw new Error('The preview tab is no longer available.');
+    }
+    const response = await chrome.tabs.sendMessage<
+      ExtensionMessage,
+      ExtensionResponse<FillPreviewResult>
+    >(previewTabId, { type: 'PREVIEW_FILL' });
+    if (!response?.success || !response.data) {
+      throw new Error(response?.error ?? 'Could not preview this page.');
+    }
+    return response.data;
+  }, [previewTabId]);
+
+  const handleApplyPreview = React.useCallback(
+    async (request: ApplyFillRequest): Promise<ApplyFillResult> => {
+      if (previewTabId === null) {
+        throw new Error('The preview tab is no longer available.');
+      }
+      const response = await chrome.tabs.sendMessage<
+        ExtensionMessage,
+        ExtensionResponse<ApplyFillResult>
+      >(previewTabId, {
         type: 'FILL_FORM',
-        payload: { selections },
+        payload: request,
       });
       if (!response?.success || !response.data) {
         throw new Error(response?.error ?? 'Could not apply selected fields.');
       }
-      return response.data as ApplyFillResult;
+      return response.data;
     },
-    [],
+    [previewTabId],
   );
   const handleEdit = async (id: string, updates: Record<string, unknown>) => {
     await storage.updateValue(id, updates);
@@ -281,7 +299,7 @@ export const App: React.FC = () => {
             <button
               type="button"
               className="sf-btn sf-btn-secondary"
-              onClick={() => setShowFillPreview(true)}
+              onClick={() => void handleOpenFillPreview()}
               disabled={isFilling || !settings.enabled}
             >
               Preview
@@ -358,7 +376,10 @@ export const App: React.FC = () => {
           <FillPreviewPanel
             onLoadPreview={handleLoadPreview}
             onApplySelected={handleApplyPreview}
-            onClose={() => setShowFillPreview(false)}
+            onClose={() => {
+              setShowFillPreview(false);
+              setPreviewTabId(null);
+            }}
           />
         )}
 

@@ -286,6 +286,7 @@ export interface FillPreviewField {
 }
 
 export interface FillPreviewResult {
+  previewId: string;
   fields: FillPreviewField[];
   excludedCount: number;
 }
@@ -293,6 +294,11 @@ export interface FillPreviewResult {
 export interface ApplyFillSelection {
   elementId: string;
   valueId: string;
+}
+
+export interface ApplyFillRequest {
+  previewId: string;
+  selections: ApplyFillSelection[];
 }
 
 export interface ApplyFillResult {

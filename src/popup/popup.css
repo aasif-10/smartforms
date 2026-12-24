@@ -1171,6 +1171,12 @@ body {
   border: 1px solid #fecaca;
 }
 
+.sf-dedup-warning {
+  background: #fffbeb;
+  color: #92400e;
+  border: 1px solid #fde68a;
+}
+
 .sf-dedup-retry-hint {
   margin: 4px 0 0;
   font-size: 11px;
