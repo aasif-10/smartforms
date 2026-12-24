@@ -47,6 +47,14 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ settings, onUpdate
           checked={settings.autoFillHighConfidence}
           onChange={(v) => onUpdate({ autoFillHighConfidence: v })}
         />
+
+        <ToggleSetting
+          id="sf-setting-quick-fill-palette"
+          label="Quick-fill command palette"
+          description="Open in-page quick-fill search with Alt+Shift+F"
+          checked={settings.enableQuickFillPalette !== false}
+          onChange={(v) => onUpdate({ enableQuickFillPalette: v })}
+        />
       </div>
 
       <div className="sf-settings-section">
