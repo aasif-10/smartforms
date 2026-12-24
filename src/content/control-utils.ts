@@ -563,6 +563,66 @@ export function setControlValue(element: HTMLElement, value: string): boolean {
 }
 
 /**
+ * Returns true if the control is visible (not hidden or inside a hidden/inert subtree)
+ * and editable (not disabled, read-only, or contenteditable="false").
+ */
+export function isControlEligibleForAutofill(element: HTMLElement): boolean {
+  if (!element.isConnected) return false;
+  if (element.hidden || element.closest('[hidden], [aria-hidden="true"], template, [inert]')) {
+    return false;
+  }
+
+  // Walk inline and computed display/visibility up the element chain without relying
+  // on layout geometry (which is empty in jsdom unit environments).
+  let current: HTMLElement | null = element;
+  while (current) {
+    if (current.style.display === 'none' || current.style.visibility === 'hidden') {
+      return false;
+    }
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      const style = window.getComputedStyle(current);
+      if (style.display === 'none' || style.visibility === 'hidden') {
+        return false;
+      }
+    }
+    current = current.parentElement;
+  }
+
+  if (element.getAttribute('aria-disabled') === 'true' || element.getAttribute('aria-readonly') === 'true') {
+    return false;
+  }
+
+  if (
+    element instanceof HTMLInputElement ||
+    element instanceof HTMLTextAreaElement ||
+    element instanceof HTMLSelectElement
+  ) {
+    if (element.disabled) return false;
+    if ('readOnly' in element && element.readOnly) return false;
+    const fieldset = element.closest('fieldset[disabled]');
+    if (fieldset) {
+      const firstLegend = fieldset.querySelector('legend');
+      if (!firstLegend || !firstLegend.contains(element)) {
+        return false;
+      }
+    }
+  }
+
+  if (element.getAttribute('contenteditable') === 'false') {
+    return false;
+  }
+
+  if (isRadioInput(element)) {
+    const members = getRadioGroupMembers(element);
+    if (!members.some((m) => !m.disabled && m.getAttribute('aria-disabled') !== 'true')) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/**
  * Async wrapper around `setControlValue` that retries once after a short tick
  * if a lazy ARIA combobox/listbox renders its portal options asynchronously.
  */

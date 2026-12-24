@@ -35,6 +35,7 @@ import {
   getRadioGroupMembers,
   isAriaDropdown,
   isAriaRadioGroup,
+  isControlEligibleForAutofill,
   isRadioInput,
   matchesControlValue,
 } from './control-utils';
@@ -62,9 +63,9 @@ export async function processFieldForAutofill(
   signal?: AbortSignal,
   activeProfileId?: string,
 ): Promise<FieldClassification[]> {
-  // Skip sensitive
-  if (signal?.aborted || isSensitiveElement(element)) {
-    logger.debug('Skipping sensitive field for autofill');
+  // Skip sensitive or non-editable/hidden fields
+  if (signal?.aborted || isSensitiveElement(element) || !isControlEligibleForAutofill(element)) {
+    logger.debug('Skipping sensitive or non-editable field for autofill');
     return [];
   }
 
@@ -344,7 +345,7 @@ export async function fillEntireForm(
   let filledCount = 0;
 
   for (const element of elements) {
-    if (!element.isConnected || isSensitiveElement(element)) continue;
+    if (!element.isConnected || isSensitiveElement(element) || !isControlEligibleForAutofill(element)) continue;
 
     if (
       element instanceof HTMLInputElement &&
