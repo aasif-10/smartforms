@@ -7,6 +7,7 @@ import type {
   ExtensionResponse,
   Profile,
   SavedValue,
+  ApplyFillRequest,
 } from '../shared/types';
 import { DEFAULT_PROFILE_ID, DEFAULT_SETTINGS } from '../shared/types';
 import { isSensitiveElement } from '../shared/constants/sensitive';
@@ -21,7 +22,13 @@ import { logger } from '../shared/utils/logger';
 import { detectFields } from './field-detector';
 import { startObserving, stopObserving } from './observer';
 import { shouldRunOnPage } from './page-heuristic';
-import { cleanupField, processFieldForAutofill, fillEntireForm } from './autofill';
+import {
+  cleanupField,
+  processFieldForAutofill,
+  fillEntireForm,
+  generateFillPreview,
+  applySelectedFill,
+} from './autofill';
 import { attachSavePrompt, detachSavePrompt } from './save-prompt';
 import { destroyShadowContainer } from './ui/shadow-container';
 
@@ -32,6 +39,24 @@ let customMappings: FieldOverride[] = [];
 let settings: ExtensionSettings = { ...DEFAULT_SETTINGS };
 let initialized = false;
 let disposed = false;
+
+function isApplyFillRequest(payload: unknown): payload is ApplyFillRequest {
+  if (!payload || typeof payload !== 'object') return false;
+  const request = payload as Partial<ApplyFillRequest>;
+  return (
+    typeof request.previewId === 'string' &&
+    request.previewId.length > 0 &&
+    Array.isArray(request.selections) &&
+    request.selections.every(
+      (selection) =>
+        Boolean(selection) &&
+        typeof selection.elementId === 'string' &&
+        selection.elementId.length > 0 &&
+        typeof selection.valueId === 'string' &&
+        selection.valueId.length > 0,
+    )
+  );
+}
 
 function detachField(field: HTMLElement, controller: AbortController): void {
   controller.abort();
@@ -137,7 +162,7 @@ chrome.runtime?.onMessage?.addListener?.(
     _sender: chrome.runtime.MessageSender,
     sendResponse: (response: ExtensionResponse) => void,
   ): boolean => {
-    if (message.type !== 'FILL_FORM') return false;
+    if (message.type !== 'FILL_FORM' && message.type !== 'PREVIEW_FILL') return false;
 
     void (async () => {
       try {
@@ -149,6 +174,32 @@ chrome.runtime?.onMessage?.addListener?.(
             success: false,
             error: 'Autofill is disabled on this page.',
           });
+          return;
+        }
+
+        if (message.type === 'PREVIEW_FILL') {
+          const preview = await generateFillPreview(
+            customMappings,
+            hostname,
+            settings.activeProfileId,
+          );
+          sendResponse({ success: true, data: preview });
+          return;
+        }
+
+        if (message.payload !== undefined) {
+          if (!isApplyFillRequest(message.payload)) {
+            sendResponse({ success: false, error: 'Invalid fill selections payload.' });
+            return;
+          }
+          const result = await applySelectedFill(
+            message.payload.previewId,
+            message.payload.selections,
+            customMappings,
+            hostname,
+            settings.activeProfileId,
+          );
+          sendResponse({ success: true, data: result });
           return;
         }
 

@@ -17,6 +17,11 @@ import type {
   FieldOverride,
   ExtensionMessage,
   ExtensionResponse,
+  FillPreviewField,
+  FillPreviewResult,
+  ApplyFillSelection,
+  ApplyFillResult,
+  SemanticField,
 } from '../shared/types';
 import { detectFields, extractFieldMetadata, getSiblingFieldLabels } from './field-detector';
 import { classifyField } from '../shared/classifier/field-classifier';
@@ -433,6 +438,354 @@ export function cleanupField(element: HTMLElement): void {
     data.cleanup();
     autofillFields.delete(element);
   }
+}
+
+// ─── Interactive Form-Fill Preview & Selective Apply ─────────────────
+
+const SUPPORTED_PREVIEW_INPUT_TYPES = new Set([
+  'text',
+  'email',
+  'tel',
+  'url',
+  'search',
+  'number',
+  'date',
+  'radio',
+]);
+
+interface PreviewElementReference {
+  element: HTMLElement;
+  semanticField: SemanticField;
+  initialValue: string;
+}
+
+interface FillPreviewContext {
+  id: string;
+  elements: Map<string, PreviewElementReference>;
+  isApplying: boolean;
+}
+
+let activePreviewContext: FillPreviewContext | null = null;
+let previewSequence = 0;
+
+function createPreviewId(): string {
+  previewSequence++;
+  const suffix =
+    typeof globalThis.crypto?.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID()
+      : `${Date.now()}-${previewSequence}`;
+  return `sf-preview-${suffix}`;
+}
+
+function isElementUnavailableForFill(element: HTMLElement): boolean {
+  if (
+    !element.isConnected ||
+    element.matches(':disabled') ||
+    element.getAttribute('aria-disabled') === 'true' ||
+    element.getAttribute('aria-readonly') === 'true' ||
+    element.getAttribute('contenteditable') === 'false' ||
+    isSensitiveElement(element)
+  ) {
+    return true;
+  }
+  if (element instanceof HTMLInputElement) {
+    if (element.disabled || element.readOnly) return true;
+    if (!SUPPORTED_PREVIEW_INPUT_TYPES.has(element.type.toLowerCase())) return true;
+  } else if (element instanceof HTMLTextAreaElement) {
+    if (element.disabled || element.readOnly) return true;
+  } else if (element instanceof HTMLSelectElement) {
+    if (element.disabled) return true;
+  }
+  return false;
+}
+
+/**
+ * Generate a non-mutating preview of form-fill candidates for the current page.
+ * Never modifies input values, dispatches events, or mutates the DOM.
+ */
+export async function generateFillPreview(
+  customMappings: FieldOverride[],
+  hostname: string,
+  activeProfileId?: string,
+): Promise<FillPreviewResult> {
+  if (activePreviewContext?.isApplying) {
+    throw new Error('A selected fill is already in progress. Try previewing again shortly.');
+  }
+
+  const previewId = createPreviewId();
+  const context: FillPreviewContext = {
+    id: previewId,
+    elements: new Map(),
+    isApplying: false,
+  };
+  activePreviewContext = context;
+  const fields: FillPreviewField[] = [];
+  let excludedCount = 0;
+  const elements = detectFields(document, {
+    onExcluded: () => {
+      excludedCount++;
+    },
+  });
+  const seenElements = new Set<HTMLElement>();
+
+  try {
+    for (let index = 0; index < elements.length; index++) {
+      const element = elements[index];
+      if (seenElements.has(element)) continue;
+      seenElements.add(element);
+
+      if (isElementUnavailableForFill(element)) {
+        excludedCount++;
+        continue;
+      }
+      const initialValue = getControlValue(element);
+
+      const metadata = extractFieldMetadata(element);
+      if (isSensitiveText(metadata.combinedText)) {
+        excludedCount++;
+        continue;
+      }
+
+      const classifications = classifyField(
+        metadata,
+        customMappings,
+        hostname,
+        getSiblingFieldLabels(element),
+      );
+      const bestMatch = classifications[0];
+      if (!bestMatch) {
+        excludedCount++;
+        continue;
+      }
+
+      const response = await sendMessage<SavedValue[]>({
+        type: 'GET_VALUES_FOR_FIELD',
+        payload: {
+          field: bestMatch.field,
+          ...(activeProfileId ? { profileId: activeProfileId, includeFallback: true } : {}),
+        },
+      });
+      if (!response.success) {
+        throw new Error(response.error ?? 'Unable to retrieve saved values for preview.');
+      }
+      if (!Array.isArray(response.data)) {
+        throw new Error('Received invalid saved values while preparing the preview.');
+      }
+
+      const savedValues = response.data.filter(
+        (value) =>
+          value.field === bestMatch.field &&
+          typeof value.id === 'string' &&
+          value.id.length > 0 &&
+          typeof value.value === 'string' &&
+          value.value.trim().length > 0,
+      );
+      const uniqueValues = savedValues.filter(
+        (value, valueIndex) =>
+          savedValues.findIndex((candidate) => candidate.id === value.id) === valueIndex,
+      );
+      if (
+        !element.isConnected ||
+        getControlValue(element) !== initialValue ||
+        uniqueValues.length === 0
+      ) {
+        excludedCount++;
+        continue;
+      }
+
+      const elementId = `${previewId}:${index}`;
+      const fieldEntry = FIELD_TAXONOMY.find((entry) => entry.key === bestMatch.field);
+      const label =
+        metadata.label ||
+        metadata.ariaLabel ||
+        metadata.placeholder ||
+        fieldEntry?.label ||
+        bestMatch.field;
+
+      fields.push({
+        elementId,
+        index,
+        label,
+        semanticField: bestMatch.field,
+        confidence: bestMatch.confidence,
+        source: bestMatch.source,
+        selectedValueId: uniqueValues[0].id,
+        availableValues: uniqueValues.map((value) => ({
+          id: value.id,
+          value: value.value,
+          ...(value.label ? { label: value.label } : {}),
+        })),
+      });
+      context.elements.set(elementId, {
+        element,
+        semanticField: bestMatch.field,
+        initialValue,
+      });
+    }
+
+    return { previewId, fields, excludedCount };
+  } catch (error) {
+    if (activePreviewContext === context) activePreviewContext = null;
+    throw error;
+  }
+}
+
+/**
+ * Apply autofill only to explicitly selected preview fields and value IDs.
+ * Revalidates DOM eligibility and authorized saved values before writing.
+ * Never falls back to filling unselected or entire-form fields.
+ */
+export async function applySelectedFill(
+  previewId: string,
+  selections: ApplyFillSelection[],
+  customMappings: FieldOverride[],
+  hostname: string,
+  activeProfileId?: string,
+): Promise<ApplyFillResult> {
+  if (!Array.isArray(selections) || selections.length === 0) {
+    return { count: 0, filledIds: [], skippedIds: [] };
+  }
+
+  const skippedIds: string[] = [];
+  const context = activePreviewContext;
+  if (!context || context.id !== previewId || context.isApplying) {
+    return {
+      count: 0,
+      filledIds: [],
+      skippedIds: selections.map((selection) =>
+        selection && typeof selection.elementId === 'string' ? selection.elementId : '',
+      ),
+    };
+  }
+
+  const filledIds: string[] = [];
+  const processedIds = new Set<string>();
+
+  context.isApplying = true;
+  try {
+    for (const selection of selections) {
+      if (!selection || typeof selection.elementId !== 'string' || typeof selection.valueId !== 'string') {
+        skippedIds.push('');
+        continue;
+      }
+
+      if (processedIds.has(selection.elementId)) {
+        skippedIds.push(selection.elementId);
+        continue;
+      }
+      processedIds.add(selection.elementId);
+
+      if (activePreviewContext !== context) {
+        skippedIds.push(selection.elementId);
+        continue;
+      }
+
+      const reference = context.elements.get(selection.elementId);
+      const element = reference?.element;
+      if (!element || isElementUnavailableForFill(element)) {
+        skippedIds.push(selection.elementId);
+        continue;
+      }
+      if (getControlValue(element) !== reference.initialValue) {
+        skippedIds.push(selection.elementId);
+        continue;
+      }
+
+      const metadata = extractFieldMetadata(element);
+      if (isSensitiveText(metadata.combinedText)) {
+        skippedIds.push(selection.elementId);
+        continue;
+      }
+
+      const classifications = classifyField(
+        metadata,
+        customMappings,
+        hostname,
+        getSiblingFieldLabels(element),
+      );
+      const bestMatch = classifications[0];
+      if (!bestMatch || bestMatch.field !== reference.semanticField) {
+        skippedIds.push(selection.elementId);
+        continue;
+      }
+
+      let response: ExtensionResponse<SavedValue[]>;
+      try {
+        response = await sendMessage<SavedValue[]>({
+          type: 'GET_VALUES_FOR_FIELD',
+          payload: {
+            field: bestMatch.field,
+            ...(activeProfileId ? { profileId: activeProfileId, includeFallback: true } : {}),
+          },
+        });
+      } catch (err) {
+        logger.error('Failed to validate selected value for apply', err);
+        skippedIds.push(selection.elementId);
+        continue;
+      }
+      if (!response.success || !Array.isArray(response.data)) {
+        logger.error('Unable to validate selected saved value for apply', response.error);
+        skippedIds.push(selection.elementId);
+        continue;
+      }
+
+      if (
+        activePreviewContext !== context ||
+        isElementUnavailableForFill(element) ||
+        getControlValue(element) !== reference.initialValue
+      ) {
+        skippedIds.push(selection.elementId);
+        continue;
+      }
+
+      const chosen = response.data.find(
+        (value) =>
+          value.id === selection.valueId &&
+          value.field === reference.semanticField &&
+          typeof value.value === 'string' &&
+          value.value.trim().length > 0,
+      );
+      if (!chosen) {
+        skippedIds.push(selection.elementId);
+        continue;
+      }
+
+      let applied = false;
+      try {
+        applied = await applyControlValue(element, chosen.value);
+      } catch (err) {
+        logger.error('Failed to apply selected saved value', err);
+      }
+      if (
+        applied &&
+        activePreviewContext === context &&
+        element.isConnected &&
+        matchesControlValue(element, chosen.value)
+      ) {
+        filledIds.push(selection.elementId);
+        void sendMessage({
+          type: 'UPDATE_VALUE',
+          payload: {
+            id: chosen.id,
+            updates: {
+              lastUsedAt: Date.now(),
+              usageCount: (Number.isFinite(chosen.usageCount) ? chosen.usageCount : 0) + 1,
+            },
+          },
+        });
+      } else {
+        skippedIds.push(selection.elementId);
+      }
+    }
+  } finally {
+    context.isApplying = false;
+  }
+
+  return {
+    count: filledIds.length,
+    filledIds,
+    skippedIds,
+  };
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────

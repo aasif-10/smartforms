@@ -117,7 +117,10 @@ export function querySelectorAllDeep(root: ParentNode, selector: string): HTMLEl
  * Detect all form input fields on the page (including open Shadow DOM roots).
  * Returns only visible, non-sensitive, non-hidden fields.
  */
-export function detectFields(root: ParentNode = document): HTMLElement[] {
+export function detectFields(
+  root: ParentNode = document,
+  options: { onExcluded?: () => void } = {},
+): HTMLElement[] {
   const elements = querySelectorAllDeep(root, FIELD_SELECTORS);
   const controlledListboxIds = getControlledListboxIds(elements);
   const fields: HTMLElement[] = [];
@@ -127,7 +130,10 @@ export function detectFields(root: ParentNode = document): HTMLElement[] {
     if (isSearchField(el)) continue;
 
     // Skip hidden/invisible fields
-    if (!isVisible(el)) continue;
+    if (!isVisible(el)) {
+      options.onExcluded?.();
+      continue;
+    }
 
     // Skip fields inside our own shadow container
     if (isInsideOwnShadowHost(el)) continue;
@@ -141,13 +147,19 @@ export function detectFields(root: ParentNode = document): HTMLElement[] {
     if (isRadioInput(el) && !isRadioGroupRepresentative(el)) continue;
 
     // Skip sensitive fields
-    if (isSensitiveElement(el)) continue;
+    if (isSensitiveElement(el)) {
+      options.onExcluded?.();
+      continue;
+    }
 
     if (isRadioGroupControl(el) || isAriaDropdown(el)) {
       const groupLabel = isRadioGroupControl(el)
         ? findGroupQuestionLabel(el) || findLabel(el)
         : findLabel(el);
-      if (groupLabel && isSensitiveText(groupLabel)) continue;
+      if (groupLabel && isSensitiveText(groupLabel)) {
+        options.onExcluded?.();
+        continue;
+      }
     }
 
     fields.push(el);

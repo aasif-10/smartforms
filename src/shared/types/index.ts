@@ -265,7 +265,47 @@ export type MessageType =
   | 'LOCK_VAULT'
   | 'CLASSIFY_FIELD'
   | 'GET_SUGGESTIONS'
+  | 'PREVIEW_FILL'
   | 'FILL_FORM';
+
+export interface FillPreviewValueOption {
+  id: string;
+  value: string;
+  label?: string;
+}
+
+export interface FillPreviewField {
+  elementId: string;
+  index: number;
+  label: string;
+  semanticField: SemanticField;
+  confidence: number;
+  source: ClassificationSource;
+  selectedValueId: string;
+  availableValues: FillPreviewValueOption[];
+}
+
+export interface FillPreviewResult {
+  previewId: string;
+  fields: FillPreviewField[];
+  excludedCount: number;
+}
+
+export interface ApplyFillSelection {
+  elementId: string;
+  valueId: string;
+}
+
+export interface ApplyFillRequest {
+  previewId: string;
+  selections: ApplyFillSelection[];
+}
+
+export interface ApplyFillResult {
+  count: number;
+  filledIds: string[];
+  skippedIds: string[];
+}
 
 export interface ExtensionMessage {
   type: MessageType;

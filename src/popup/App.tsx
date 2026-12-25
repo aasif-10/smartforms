@@ -10,7 +10,15 @@ import { AddValueForm } from './components/AddValueForm';
 import { SettingsPanel } from './components/SettingsPanel';
 import { ImportExport } from './components/ImportExport';
 import { VaultLockScreen } from './components/VaultLockScreen';
+import { FillPreviewPanel } from './components/FillPreviewPanel';
 import { DeduplicateModal } from './components/DeduplicateModal';
+import type {
+  ApplyFillRequest,
+  ApplyFillResult,
+  ExtensionMessage,
+  ExtensionResponse,
+  FillPreviewResult,
+} from '../shared/types';
 import {
   LogoIcon,
   SavedIcon,
@@ -31,6 +39,8 @@ export const App: React.FC = () => {
   const vault = useVault();
   const [isFilling, setIsFilling] = useState(false);
   const [fillMessage, setFillMessage] = useState('');
+  const [showFillPreview, setShowFillPreview] = useState(false);
+  const [previewTabId, setPreviewTabId] = useState<number | null>(null);
   const [showDeduplicateModal, setShowDeduplicateModal] = useState(false);
 
   const isVaultLocked = vault.status.lockEnabled && vault.status.isLocked;
@@ -79,6 +89,59 @@ export const App: React.FC = () => {
       setIsFilling(false);
     }
   };
+
+  const handleOpenFillPreview = async () => {
+    setFillMessage('');
+    try {
+      const [tab] = await chrome.tabs.query({
+        active: true,
+        currentWindow: true,
+      });
+      if (tab?.id === undefined) {
+        throw new Error('No active tab found.');
+      }
+      setPreviewTabId(tab.id);
+      setShowFillPreview(true);
+    } catch (error) {
+      setFillMessage(
+        error instanceof Error ? error.message : 'Cannot access the active page.',
+      );
+    }
+  };
+
+  const handleLoadPreview = React.useCallback(async (): Promise<FillPreviewResult> => {
+    if (previewTabId === null) {
+      throw new Error('The preview tab is no longer available.');
+    }
+    const response = await chrome.tabs.sendMessage<
+      ExtensionMessage,
+      ExtensionResponse<FillPreviewResult>
+    >(previewTabId, { type: 'PREVIEW_FILL' });
+    if (!response?.success || !response.data) {
+      throw new Error(response?.error ?? 'Could not preview this page.');
+    }
+    return response.data;
+  }, [previewTabId]);
+
+  const handleApplyPreview = React.useCallback(
+    async (request: ApplyFillRequest): Promise<ApplyFillResult> => {
+      if (previewTabId === null) {
+        throw new Error('The preview tab is no longer available.');
+      }
+      const response = await chrome.tabs.sendMessage<
+        ExtensionMessage,
+        ExtensionResponse<ApplyFillResult>
+      >(previewTabId, {
+        type: 'FILL_FORM',
+        payload: request,
+      });
+      if (!response?.success || !response.data) {
+        throw new Error(response?.error ?? 'Could not apply selected fields.');
+      }
+      return response.data;
+    },
+    [previewTabId],
+  );
   const handleEdit = async (id: string, updates: Record<string, unknown>) => {
     await storage.updateValue(id, updates);
   };
@@ -225,13 +288,23 @@ export const App: React.FC = () => {
       {/* Content */}
       <main className="sf-popup-content">
         <div className="sf-fill-form">
-          <button
-            className="sf-btn sf-btn-primary sf-btn-block"
-            onClick={handleFillEntireForm}
-            disabled={isFilling || !settings.enabled}
-          >
-            {isFilling ? 'Filling form...' : 'Fill Entire Form'}
-          </button>
+          <div className="sf-fill-actions">
+            <button
+              className="sf-btn sf-btn-primary sf-btn-block"
+              onClick={handleFillEntireForm}
+              disabled={isFilling || !settings.enabled}
+            >
+              {isFilling ? 'Filling form...' : 'Fill Entire Form'}
+            </button>
+            <button
+              type="button"
+              className="sf-btn sf-btn-secondary"
+              onClick={() => void handleOpenFillPreview()}
+              disabled={isFilling || !settings.enabled}
+            >
+              Preview
+            </button>
+          </div>
 
           {fillMessage && (
             <p className="sf-fill-form-status" role="status">
@@ -297,6 +370,17 @@ export const App: React.FC = () => {
               />
             )}
           </>
+        )}
+
+        {showFillPreview && (
+          <FillPreviewPanel
+            onLoadPreview={handleLoadPreview}
+            onApplySelected={handleApplyPreview}
+            onClose={() => {
+              setShowFillPreview(false);
+              setPreviewTabId(null);
+            }}
+          />
         )}
 
         {showDeduplicateModal && (

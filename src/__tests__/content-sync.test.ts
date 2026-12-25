@@ -1,9 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SETTINGS } from '../shared/types';
-import type { ExtensionMessage, ExtensionSettings, FieldOverride, SavedValue } from '../shared/types';
+import type {
+  ExtensionMessage,
+  ExtensionResponse,
+  ExtensionSettings,
+  FieldOverride,
+  SavedValue,
+} from '../shared/types';
 
 type ChangeListener = (changes: Record<string, chrome.storage.StorageChange>, area: string) => void;
+type RuntimeMessageListener = (
+  message: ExtensionMessage,
+  sender: chrome.runtime.MessageSender,
+  sendResponse: (response: ExtensionResponse) => void,
+) => boolean;
 const listeners = new Set<ChangeListener>();
+const runtimeMessageListeners = new Set<RuntimeMessageListener>();
 const values = {
   email: { id: 'email', field: 'email', value: 'fixture@example.test' },
   phone: { id: 'phone', field: 'phone', value: '555-0101' },
@@ -37,13 +49,33 @@ async function boot() {
   await vi.advanceTimersByTimeAsync(300);
 }
 
+function dispatchRuntimeMessage(message: ExtensionMessage): Promise<ExtensionResponse> {
+  const listener = Array.from(runtimeMessageListeners)[0];
+  if (!listener) throw new Error('Content message listener was not registered.');
+  return new Promise((resolve) => {
+    listener(message, {} as chrome.runtime.MessageSender, resolve);
+  });
+}
+
 beforeEach(() => {
   vi.resetModules();
   vi.useFakeTimers();
   vi.clearAllMocks();
+  listeners.clear();
+  runtimeMessageListeners.clear();
   vi.stubGlobal('CSS', { escape: (fixtureId: string) => fixtureId });
   vi.stubGlobal('chrome', {
-    runtime: { sendMessage },
+    runtime: {
+      sendMessage,
+      onMessage: {
+        addListener: (listener: RuntimeMessageListener) => {
+          runtimeMessageListeners.add(listener);
+        },
+        removeListener: (listener: RuntimeMessageListener) => {
+          runtimeMessageListeners.delete(listener);
+        },
+      },
+    },
     storage: {
       local: { get },
       onChanged: {
@@ -149,5 +181,72 @@ describe('settings and mapping live sync in an open page', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(overlays('.sf-suggestion')).toHaveLength(0);
     expect(document.querySelector('#smartform-saver-shadow-host')).toBeNull();
+  });
+
+  it('returns a non-mutating preview and applies only explicit field selections', async () => {
+    await boot();
+    const email = input();
+    const inputListener = vi.fn();
+    email.addEventListener('input', inputListener);
+
+    sendMessage.mockClear();
+    const previewResponse = await dispatchRuntimeMessage({ type: 'PREVIEW_FILL' });
+    expect(previewResponse.success).toBe(true);
+    const preview = previewResponse.data as {
+      previewId: string;
+      fields: Array<{ elementId: string; selectedValueId: string }>;
+    };
+    expect(preview.fields).toHaveLength(1);
+    expect(email.value).toBe('');
+    expect(inputListener).not.toHaveBeenCalled();
+
+    const invalidResponse = await dispatchRuntimeMessage({
+      type: 'FILL_FORM',
+      payload: {},
+    });
+    expect(invalidResponse.success).toBe(false);
+    expect(email.value).toBe('');
+
+    const applyResponse = await dispatchRuntimeMessage({
+      type: 'FILL_FORM',
+      payload: {
+        previewId: preview.previewId,
+        selections: [{
+          elementId: preview.fields[0].elementId,
+          valueId: preview.fields[0].selectedValueId,
+        }],
+      },
+    });
+    expect(applyResponse.success).toBe(true);
+    expect((applyResponse.data as { count: number }).count).toBe(1);
+    expect(email.value).toBe(values.email.value);
+    expect(inputListener).toHaveBeenCalled();
+  });
+
+  it('rejects explicit selections from an earlier preview request', async () => {
+    await boot();
+    const first = await dispatchRuntimeMessage({ type: 'PREVIEW_FILL' });
+    const firstPreview = first.data as {
+      previewId: string;
+      fields: Array<{ elementId: string; selectedValueId: string }>;
+    };
+    const latest = await dispatchRuntimeMessage({ type: 'PREVIEW_FILL' });
+    const latestPreview = latest.data as { previewId: string };
+    expect(latestPreview.previewId).not.toBe(firstPreview.previewId);
+
+    const response = await dispatchRuntimeMessage({
+      type: 'FILL_FORM',
+      payload: {
+        previewId: firstPreview.previewId,
+        selections: [{
+          elementId: firstPreview.fields[0].elementId,
+          valueId: firstPreview.fields[0].selectedValueId,
+        }],
+      },
+    });
+
+    expect(response.success).toBe(true);
+    expect((response.data as { count: number }).count).toBe(0);
+    expect(input().value).toBe('');
   });
 });
