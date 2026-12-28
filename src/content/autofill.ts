@@ -44,6 +44,7 @@ import {
   hasOpenSuggestionDropdown,
   openSuggestionDropdown,
 } from './ui/suggestion-chip';
+import { formatValueForElement } from '../shared/utils/value-formatter';
 import { logger } from '../shared/utils/logger';
 
 /** Track fields with active autofill behavior. */
@@ -147,7 +148,9 @@ export async function processFieldForAutofill(
     }
 
     // Field has a value that matches saved → do nothing
-    const matches = valuesToShow.some((v) => matchesControlValue(element, v.value));
+    const matches = valuesToShow.some((v) =>
+      matchesControlValue(element, formatValueForElement(element, v.value, bestMatch.field)),
+    );
     if (matches) return;
 
     // Field has a different value → show "saved value available"
@@ -227,8 +230,9 @@ async function handleAcceptSuggestion(
   field: HTMLElement,
   savedValue: SavedValue
 ): Promise<void> {
-  // Set the value
-  const applied = await applyControlValue(field, savedValue.value);
+  // Set the value (normalized for target element constraints)
+  const formatted = formatValueForElement(field, savedValue.value, savedValue.field);
+  const applied = await applyControlValue(field, formatted);
   if (!applied) {
     logger.debug(`Could not apply suggestion for field: ${savedValue.field}`);
     return;
@@ -399,9 +403,10 @@ export async function fillEntireForm(
       !findMatchingSelectOption(element, value.value)
     ) continue;
 
-    const applied = await applyControlValue(element, value.value);
+    const formatted = formatValueForElement(element, value.value, bestMatch.field);
+    const applied = await applyControlValue(element, formatted);
 
-    if (!applied || !matchesControlValue(element, value.value)) continue;
+    if (!applied || !matchesControlValue(element, formatted)) continue;
 
     filledCount++;
 
