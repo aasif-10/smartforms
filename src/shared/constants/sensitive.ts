@@ -56,6 +56,12 @@ export const SENSITIVE_PATTERNS: readonly string[] = [
   'security question',
   'captcha',
   'recaptcha',
+  'iban',
+  'ifsc',
+  'swift code',
+  'passport',
+  'cvv2',
+  'cvc2',
 ];
 
 /**
@@ -73,6 +79,9 @@ export const SENSITIVE_REGEX_PATTERNS: readonly RegExp[] = [
   /\bsecur.*(code|pin|key|answer)/i,
   /\btoken\b/i,
   /\bcaptcha\b/i,
+  /\b(iban|ifsc|bic|swift)\b/i,
+  /\bpassport\b/i,
+  /\bcv[vc]2?\b/i,
 ];
 
 /**
@@ -116,6 +125,8 @@ export function isSensitiveElement(element: HTMLElement): boolean {
   if (
     autocomplete.includes('password') ||
     autocomplete.includes('cc-') ||
+    autocomplete === 'webauthn' ||
+    autocomplete.split(/\s+/).includes('webauthn') ||
     autocomplete === 'off' ||
     autocomplete === 'one-time-code'
   ) {

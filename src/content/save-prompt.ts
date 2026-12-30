@@ -28,6 +28,7 @@ import {
   getRadioGroupMembers,
   isAriaDropdown,
   isAriaRadioGroup,
+  isControlEligibleForAutofill,
   isRadioInput,
 } from './control-utils';
 import { showSaveDialog, hideSaveDialog } from './ui/save-dialog';
@@ -147,9 +148,9 @@ async function checkAndPrompt(
   // Get current value
   const value = getControlValue(element).trim();
 
-  // Skip empty, very short, or password-like values
+  // Skip empty, sensitive, or disabled/readOnly/hidden fields
   if (!value || value.length < 1) return;
-  if (isSensitiveElement(element)) return;
+  if (isSensitiveElement(element) || !isControlEligibleForAutofill(element)) return;
 
   // Classify the field
   const metadata = extractFieldMetadata(element);
@@ -186,8 +187,12 @@ async function checkAndPrompt(
         return;
       }
     }
-  } catch {
-    // Continue even if check fails
+  } catch (err) {
+    const message = err instanceof Error ? err.message.toLowerCase() : '';
+    if (message.includes('locked')) {
+      return;
+    }
+    // Continue for non-lock transient errors
   }
 
   // A newer configuration (or another in-flight check) may have superseded this one.
